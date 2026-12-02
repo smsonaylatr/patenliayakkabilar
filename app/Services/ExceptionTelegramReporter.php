@@ -33,14 +33,23 @@ class ExceptionTelegramReporter
             TokenMismatchException::class,
             ThrottleRequestsException::class,
             CannotUpdateLockedPropertyException::class,
+            \Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException::class,
             \Livewire\Exceptions\PublicPropertyNotFoundException::class,
+            \Livewire\Exceptions\PropertyNotFoundException::class,
             \Livewire\Exceptions\MethodNotFoundException::class,
             \Livewire\Exceptions\MissingRulesException::class,
             \Livewire\Exceptions\PayloadTooLargeException::class,
             \Livewire\Exceptions\TooManyComponentsException::class,
             \Livewire\Exceptions\TooManyCallsException::class,
             \Livewire\Exceptions\MaxNestingDepthExceededException::class,
+            \Livewire\Exceptions\LivewireReleaseTokenMismatchException::class,
+            \Livewire\Exceptions\ComponentNotFoundException::class,
             \Livewire\Mechanisms\HandleComponents\CorruptComponentPayloadException::class,
+            \Livewire\Features\SupportFileUploads\MissingFileUploadsTraitException::class,
+            \Livewire\Features\SupportFileUploads\FileNotPreviewableException::class,
+            \Livewire\Features\SupportLifecycleHooks\DirectlyCallingLifecycleHooksNotAllowedException::class,
+            \Livewire\Features\SupportComputed\CannotCallComputedDirectlyException::class,
+            \Livewire\Features\SupportReactiveProps\CannotMutateReactivePropException::class,
         ];
 
         foreach ($ignoredExceptions as $ignoredClass) {
@@ -49,8 +58,20 @@ class ExceptionTelegramReporter
             }
         }
 
-        // Ignore bot/scanner payload tampering TypeErrors in Livewire update hydration
-        if ($e instanceof \TypeError && str_contains($e->getFile(), 'HandleComponents.php') && str_contains($e->getMessage(), 'Cannot assign')) {
+        // Ignore all 4xx client HTTP exceptions (400, 401, 403, 404, 405, 419, 422, 429, etc.)
+        if ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpExceptionInterface && $e->getStatusCode() < 500) {
+            return;
+        }
+
+        // Ignore bot/scanner payload tampering TypeErrors/ValueErrors inside Livewire core
+        if (
+            ($e instanceof \TypeError || $e instanceof \ValueError) &&
+            (
+                str_contains($e->getFile(), 'HandleComponents.php') ||
+                str_contains($e->getFile(), 'vendor/livewire/livewire') ||
+                str_contains($e->getFile(), 'vendor\\livewire\\livewire')
+            )
+        ) {
             return;
         }
 

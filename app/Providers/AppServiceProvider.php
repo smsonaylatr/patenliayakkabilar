@@ -71,9 +71,10 @@ class AppServiceProvider extends ServiceProvider
 
     /**
      * Livewire update isteklerinde botların veya güvenlik tarayıcılarının
-     * skaler alanlara (int, string, float, bool) dizi/nesne göndererek
-     * TypeError fırlatmasını veya #[Locked] alanları manipüle etmesini
-     * hydration öncesinde engeller ve temizler.
+     * skaler/dizi alanlara geçersiz tip göndererek TypeError fırlatmasını,
+     * #[Locked]/#[Reactive] alanları manipüle etmesini veya
+     * WithFileUploads olmayan componentlere _startUpload / lifecycle hook
+     * çağrısı göndermesini hydration öncesinde engeller ve temizler.
      */
     protected function registerLivewirePayloadSanitizer(): void
     {
@@ -88,7 +89,14 @@ class AppServiceProvider extends ServiceProvider
                 }
 
                 foreach ($payload as $idx => $componentPayload) {
-                    if (!is_array($componentPayload) || empty($componentPayload['updates']) || !is_array($componentPayload['updates'])) {
+                    if (!is_array($componentPayload)) {
+                        continue;
+                    }
+
+                    $hasUpdates = !empty($componentPayload['updates']) && is_array($componentPayload['updates']);
+                    $hasCalls = !empty($componentPayload['calls']) && is_array($componentPayload['calls']);
+
+                    if (!$hasUpdates && !$hasCalls) {
                         continue;
                     }
 
@@ -113,77 +121,167 @@ class AppServiceProvider extends ServiceProvider
                         continue;
                     }
 
-                    $cleanUpdates = [];
-
-                    foreach ($componentPayload['updates'] as $path => $value) {
-                        if (!is_string($path)) {
-                            continue;
-                        }
-
-                        $segments = explode('.', $path);
-                        $rootProp = $segments[0];
-
-                        if (!$reflection->hasProperty($rootProp)) {
-                            $cleanUpdates[$path] = $value;
-                            continue;
-                        }
-
-                        $prop = $reflection->getProperty($rootProp);
-                        if (!$prop->isPublic() || $prop->isStatic()) {
-                            continue;
-                        }
-
-                        // #[Locked] attribute kontrolü — istemciden gelen güncellemeyi sessizce düşür
-                        $isLocked = false;
-                        foreach ($prop->getAttributes() as $attr) {
-                            if (is_a($attr->getName(), \Livewire\Features\SupportLockedProperties\BaseLocked::class, true)) {
-                                $isLocked = true;
-                                break;
-                            }
-                        }
-                        if ($isLocked) {
-                            continue;
-                        }
-
-                        $type = $prop->getType();
-                        if ($type instanceof \ReflectionNamedType) {
-                            $typeName = $type->getName();
-                            $ScalarTypes = ['int', 'float', 'string', 'bool'];
-
-                            if (in_array($typeName, $ScalarTypes, true)) {
-                                // Skaler bir alana nokta notasyonuyla (örn: cartCount.foo) erişilmeye çalışılıyorsa engelle
-                                if (count($segments) > 1) {
-                                    continue;
-                                }
-
-                                // Skaler bir alana array veya object gönderilmişse uygun skaler tipe dönüştür veya düşür
-                                if (is_array($value) || is_object($value)) {
-                                    $first = is_array($value) ? reset($value) : null;
-                                    $value = match ($typeName) {
-                                        'string' => (is_string($first) || is_numeric($first)) ? trim((string) $first) : '',
-                                        'int' => is_numeric($first) ? (int) $first : 0,
-                                        'float' => is_numeric($first) ? (float) $first : 0.0,
-                                        'bool' => (bool) $first,
-                                    };
-                                } elseif ($value !== null && $value !== '') {
-                                    $value = match ($typeName) {
-                                        'int' => is_numeric($value) ? (int) $value : 0,
-                                        'float' => is_numeric($value) ? (float) $value : 0.0,
-                                        'bool' => filter_var($value, FILTER_VALIDATE_BOOLEAN),
-                                        'string' => (string) $value,
-                                    };
-                                }
-                            }
-                        }
-
-                        $cleanUpdates[$path] = $value;
+                    if ($hasUpdates) {
+                        $payload[$idx]['updates'] = $this->sanitizeLivewireUpdates($componentPayload['updates'], $reflection);
                     }
 
-                    $payload[$idx]['updates'] = $cleanUpdates;
+                    if ($hasCalls) {
+                        $payload[$idx]['calls'] = $this->sanitizeLivewireCalls($componentPayload['calls'], $reflection);
+                    }
                 }
 
                 return $payload;
             };
         });
+    }
+
+    /**
+     * Livewire component property güncellemelerini doğrular ve temizler.
+     */
+    protected function sanitizeLivewireUpdates(array $updates, \ReflectionClass $reflection): array
+    {
+        $cleanUpdates = [];
+
+        foreach ($updates as $path => $value) {
+            if (!is_string($path)) {
+                continue;
+            }
+
+            $segments = explode('.', $path);
+            $rootProp = $segments[0];
+
+            if (!$reflection->hasProperty($rootProp)) {
+                $cleanUpdates[$path] = $value;
+                continue;
+            }
+
+            $prop = $reflection->getProperty($rootProp);
+            if (!$prop->isPublic() || $prop->isStatic()) {
+                continue;
+            }
+
+            // #[Locked] ve #[Reactive] attribute kontrolü — istemciden gelen güncellemeyi sessizce düşür
+            $isProtected = false;
+            foreach ($prop->getAttributes() as $attr) {
+                $attrName = $attr->getName();
+                if (
+                    is_a($attrName, \Livewire\Features\SupportLockedProperties\BaseLocked::class, true) ||
+                    is_a($attrName, \Livewire\Features\SupportReactiveProps\BaseReactive::class, true)
+                ) {
+                    $isProtected = true;
+                    break;
+                }
+            }
+            if ($isProtected) {
+                continue;
+            }
+
+            $type = $prop->getType();
+            if ($type instanceof \ReflectionNamedType) {
+                $typeName = $type->getName();
+                $scalarTypes = ['int', 'float', 'string', 'bool'];
+
+                if (in_array($typeName, $scalarTypes, true)) {
+                    // Skaler bir alana nokta notasyonuyla (örn: cartCount.foo) erişilmeye çalışılıyorsa engelle
+                    if (count($segments) > 1) {
+                        continue;
+                    }
+
+                    // Skaler bir alana array veya object gönderilmişse uygun skaler tipe dönüştür veya düşür
+                    if (is_array($value) || is_object($value)) {
+                        $first = is_array($value) ? reset($value) : null;
+                        $value = match ($typeName) {
+                            'string' => (is_string($first) || is_numeric($first)) ? trim((string) $first) : '',
+                            'int' => is_numeric($first) ? (int) $first : 0,
+                            'float' => is_numeric($first) ? (float) $first : 0.0,
+                            'bool' => (bool) $first,
+                        };
+                    } elseif ($value !== null && $value !== '') {
+                        $value = match ($typeName) {
+                            'int' => is_numeric($value) ? (int) $value : 0,
+                            'float' => is_numeric($value) ? (float) $value : 0.0,
+                            'bool' => filter_var($value, FILTER_VALIDATE_BOOLEAN),
+                            'string' => (string) $value,
+                        };
+                    }
+                } elseif ($typeName === 'array' && count($segments) === 1 && !is_array($value)) {
+                    // Array alana skaler veya null (nullable değilse) gönderilmişse düşür
+                    if ($value !== null || !$type->allowsNull()) {
+                        continue;
+                    }
+                }
+            }
+
+            $cleanUpdates[$path] = $value;
+        }
+
+        return $cleanUpdates;
+    }
+
+    /**
+     * Livewire component method çağrılarını doğrular ve bot/scanner
+     * manipülasyonlarını (_startUpload, lifecycle hook'ları, var olmayan/gizli metodlar) düşürür.
+     */
+    protected function sanitizeLivewireCalls(array $calls, \ReflectionClass $reflection): array
+    {
+        $cleanCalls = [];
+        $lifecycleExact = ['boot', 'booted', 'mount', 'hydrate', 'dehydrate', 'updating', 'updated', 'rendering', 'rendered', 'exception', 'render'];
+
+        foreach ($calls as $call) {
+            if (!is_array($call) || empty($call['method']) || !is_string($call['method'])) {
+                continue;
+            }
+
+            if (isset($call['params']) && !is_array($call['params'])) {
+                continue;
+            }
+
+            $method = $call['method'];
+
+            // Livewire dahili sihirli çağrıları ($refresh, $set, $toggle, $dispatch, __dispatch vb.)
+            if (str_starts_with($method, '$') || $method === '__dispatch') {
+                $cleanCalls[] = $call;
+                continue;
+            }
+
+            // Lifecycle hook ve render çağrılarını engelle
+            if (
+                in_array($method, $lifecycleExact, true) ||
+                preg_match('/^(hydrate|dehydrate|updating|updated|rendering|rendered)[A-Z_]/', $method) === 1
+            ) {
+                continue;
+            }
+
+            // PHP magic metodlarını engelle
+            if (str_starts_with($method, '__')) {
+                continue;
+            }
+
+            // Componentte tanımlı olmayan metodları (örn. WithFileUploads olmadan _startUpload) engelle
+            if (!$reflection->hasMethod($method)) {
+                continue;
+            }
+
+            $refMethod = $reflection->getMethod($method);
+            if (!$refMethod->isPublic() || $refMethod->isStatic()) {
+                continue;
+            }
+
+            // #[Computed] metodlarının doğrudan çağrılmasını engelle
+            $isComputed = false;
+            foreach ($refMethod->getAttributes() as $attr) {
+                if (is_a($attr->getName(), \Livewire\Features\SupportComputed\BaseComputed::class, true)) {
+                    $isComputed = true;
+                    break;
+                }
+            }
+            if ($isComputed) {
+                continue;
+            }
+
+            $cleanCalls[] = $call;
+        }
+
+        return $cleanCalls;
     }
 }

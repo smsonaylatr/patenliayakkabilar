@@ -113,4 +113,33 @@ class SitePopupTest extends TestCase
             $reporter->report($e);
         }
     }
+
+    public function test_livewire_start_upload_call_on_component_without_trait_is_safely_dropped(): void
+    {
+        Livewire::test(\App\Livewire\Frontend\Header::class)
+            ->call('_startUpload', 'file', [['name' => 'shell.php', 'size' => 100, 'type' => 'text/plain']], false)
+            ->assertStatus(200);
+    }
+
+    public function test_livewire_lifecycle_and_unknown_method_calls_are_safely_dropped(): void
+    {
+        Livewire::test(\App\Livewire\Frontend\Header::class)
+            ->call('mount')
+            ->call('render')
+            ->call('nonExistentScannerMethod', 'payload')
+            ->assertStatus(200);
+    }
+
+    public function test_exception_telegram_reporter_ignores_missing_file_uploads_and_client_http_exceptions(): void
+    {
+        $mockTelegram = $this->createMock(TelegramAlertService::class);
+        $mockTelegram->expects($this->never())->method('sendAlert');
+
+        $reporter = new ExceptionTelegramReporter($mockTelegram);
+
+        $header = new \App\Livewire\Frontend\Header();
+        $reporter->report(new \Livewire\Features\SupportFileUploads\MissingFileUploadsTraitException($header));
+        $reporter->report(new \Livewire\Features\SupportLifecycleHooks\DirectlyCallingLifecycleHooksNotAllowedException('mount', 'header'));
+        $reporter->report(new \Symfony\Component\HttpKernel\Exception\HttpException(403, 'Forbidden'));
+    }
 }

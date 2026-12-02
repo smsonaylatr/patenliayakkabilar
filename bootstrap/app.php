@@ -29,6 +29,24 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
+        $exceptions->dontReport([
+            \Livewire\Features\SupportFileUploads\MissingFileUploadsTraitException::class,
+            \Livewire\Features\SupportFileUploads\FileNotPreviewableException::class,
+            \Livewire\Features\SupportLifecycleHooks\DirectlyCallingLifecycleHooksNotAllowedException::class,
+            \Livewire\Features\SupportComputed\CannotCallComputedDirectlyException::class,
+            \Livewire\Features\SupportReactiveProps\CannotMutateReactivePropException::class,
+            \Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException::class,
+            \Livewire\Exceptions\PublicPropertyNotFoundException::class,
+            \Livewire\Exceptions\PropertyNotFoundException::class,
+            \Livewire\Exceptions\MethodNotFoundException::class,
+            \Livewire\Exceptions\LivewireReleaseTokenMismatchException::class,
+            \Livewire\Exceptions\PayloadTooLargeException::class,
+            \Livewire\Exceptions\TooManyComponentsException::class,
+            \Livewire\Exceptions\TooManyCallsException::class,
+            \Livewire\Exceptions\MaxNestingDepthExceededException::class,
+            \Livewire\Mechanisms\HandleComponents\CorruptComponentPayloadException::class,
+        ]);
+
         $exceptions->report(function (Throwable $e) {
             try {
                 $request = request();
