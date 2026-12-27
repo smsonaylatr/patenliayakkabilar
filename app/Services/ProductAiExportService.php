@@ -124,7 +124,7 @@ class ProductAiExportService
                 default => '-',
             };
 
-            $cleanDescription = $includeDescriptions ? $this->cleanHtml($product->description) : '';
+            $cleanDescription = $includeDescriptions ? ($this->cleanHtml($product->description) ?: $product->getSeoDescriptionText()) : '';
             $shortDesc = $this->cleanHtml($product->short_description);
 
             // Yapay zeka bağlam kartı (Tek satırda tam prompt context)

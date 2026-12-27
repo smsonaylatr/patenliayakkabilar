@@ -63,6 +63,19 @@ class AppServiceProvider extends ServiceProvider
                     }
                     \Illuminate\Support\Facades\Cache::forever('shoe_remove_spor_and_gsc_v4_applied', true);
                 }
+
+                // Ürün tanıtım (description) alanındaki yazıları kaldırıp yalnızca tanıtım görsellerini bırak
+                if (!\Illuminate\Support\Facades\Cache::get('shoe_visual_only_description_v1_applied')) {
+                    $visualApplied = \App\Models\Setting::where('key', 'shoe_visual_only_description_v1_applied')->value('value');
+                    if ($visualApplied !== '1') {
+                        \App\Models\Product::stripTextFromAllDescriptions();
+                        \App\Models\Setting::updateOrCreate(
+                            ['key' => 'shoe_visual_only_description_v1_applied'],
+                            ['value' => '1']
+                        );
+                    }
+                    \Illuminate\Support\Facades\Cache::forever('shoe_visual_only_description_v1_applied', true);
+                }
             } catch (\Throwable) {
                 // Veritabanı henüz hazır değilse sessizce geç
             }

@@ -67,7 +67,7 @@ class GoogleMerchantService
             $title = $this->buildSeoTitle($product);
             $googleProduct->setTitle(mb_substr($title, 0, 150));
             
-            $description = mb_substr(strip_tags($product->short_description ?: $product->description ?: $product->name), 0, 5000);
+            $description = mb_substr($product->getSeoDescriptionText(), 0, 5000);
             if (empty(trim($description))) {
                 $description = $title;
             }

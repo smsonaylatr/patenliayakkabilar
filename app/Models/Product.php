@@ -63,7 +63,7 @@ class Product extends Model
                 static::recordSlugRedirect($oldSlug, (int) $product->id);
             }
 
-            if (empty($product->short_description) || empty($product->description) || $product->isDirty('name')) {
+            if (empty($product->short_description) || $product->isDirty('name')) {
                 static::autoFillContent($product);
             }
             if (empty($product->meta_title) || $product->isDirty('name')) {
@@ -77,6 +77,9 @@ class Product extends Model
             if (!empty($product->meta_title)) {
                 $product->meta_title = static::stripSporFromTitle($product->meta_title);
             }
+
+            // Tanıtım (description) alanında yalnızca görsel/medya öğeleri tutulur, metinler temizlenir
+            $product->description = static::extractMediaOnlyHtml($product->description, $product);
 
             if (empty($product->sku)) {
                 $cleanSlug = strtoupper(preg_replace('/[^a-zA-Z0-9]/', '', Str::slug(\App\Services\SchemaService::turkishToAscii($product->name ?: 'PRODUCT'))));
@@ -475,12 +478,118 @@ class Product extends Model
     }
 
     /**
-     * Ayakkabı modelleri için "Patenli Ayakkabı" odaklı zengin HTML açıklama üretir.
-     * Mevcut açıklamada yer alan <img>, <video>, <figure>, <iframe> medya etiketlerini korur.
+     * Tanıtım (description) HTML içeriğinden tüm yazıları kaldırır, yalnızca görsel/video/iframe
+     * medya etiketlerini korur ve görsellere SEO uyumlu alt/loading öznitelikleri ekler.
      */
-    public static function buildShoeDescriptionHtml(Product $product, ?string $existingHtml = null): string
+    public static function extractMediaOnlyHtml(?string $html, ?Product $product = null): ?string
     {
-        $name = trim($product->name ?: 'Patenli Ayakkabı');
+        if ($html === null || trim($html) === '') {
+            return null;
+        }
+
+        if (!preg_match_all('/<(video\b[^>]*>.*?<\/video>|iframe\b[^>]*>.*?<\/iframe>|img\b[^>]*>)/is', $html, $matches)) {
+            return null;
+        }
+
+        $baseTitle = 'Patenli Ayakkabı';
+        if ($product) {
+            $baseTitle = $product->isShoeModel()
+                ? $product->getModelTitleWithKeyword()
+                : (static::stripSporFromTitle(trim((string) $product->name)) ?: 'Patenli Ayakkabı');
+        }
+
+        $mediaBlocks = [];
+        $imgIndex = 0;
+
+        foreach ($matches[0] as $rawTag) {
+            if (preg_match('/^<img\b/i', $rawTag)) {
+                // src veya data-id olmayan boş img etiketlerini atla
+                if (!preg_match('/\b(src|data-id)\s*=\s*["\'][^"\']+["\']/i', $rawTag)) {
+                    continue;
+                }
+
+                $imgIndex++;
+                $seoAlt = $imgIndex === 1
+                    ? "{$baseTitle} - Ürün Tanıtım Görseli"
+                    : "{$baseTitle} - Ürün Tanıtım Görseli {$imgIndex}";
+
+                $imgTag = $rawTag;
+
+                // Mevcut alt özniteliğini kontrol et (yoksa, boşsa veya dosya adıysa SEO alt ekle)
+                if (preg_match('/\balt\s*=\s*(["\'])(.*?)\1/is', $imgTag, $altMatch)) {
+                    $existingAlt = trim(html_entity_decode($altMatch[2], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'));
+                    if ($existingAlt === '' || preg_match('/\.(jpe?g|png|webp|gif|avif|svg)$/i', $existingAlt)) {
+                        $escapedAlt = htmlspecialchars($seoAlt, ENT_QUOTES, 'UTF-8');
+                        $imgTag = (string) preg_replace('/\balt\s*=\s*(["\']).*?\1/is', 'alt="' . $escapedAlt . '"', $imgTag, 1);
+                    }
+                } else {
+                    $escapedAlt = htmlspecialchars($seoAlt, ENT_QUOTES, 'UTF-8');
+                    $imgTag = (string) preg_replace('/^<img\b/i', '<img alt="' . $escapedAlt . '"', $imgTag, 1);
+                }
+
+                // Lazy loading ekle (yoksa)
+                if (!preg_match('/\bloading\s*=/i', $imgTag)) {
+                    $imgTag = (string) preg_replace('/^<img\b/i', '<img loading="lazy"', $imgTag, 1);
+                }
+
+                $mediaBlocks[] = '<p>' . $imgTag . '</p>';
+            } else {
+                $mediaBlocks[] = $rawTag;
+            }
+        }
+
+        if (empty($mediaBlocks)) {
+            return null;
+        }
+
+        return implode("\n", $mediaBlocks);
+    }
+
+    /**
+     * Tüm ürünlerin Tanıtım (description) alanındaki yazıları kaldırıp yalnızca görselleri bırakır.
+     */
+    public static function stripTextFromAllDescriptions(): int
+    {
+        $updatedCount = 0;
+
+        $products = static::withTrashed()->get();
+        foreach ($products as $product) {
+            $cleanedMedia = static::extractMediaOnlyHtml($product->description, $product);
+            if ($cleanedMedia !== $product->description) {
+                $product->description = $cleanedMedia;
+                $product->saveQuietly();
+                $updatedCount++;
+            }
+        }
+
+        static::clearProductCaches();
+
+        return $updatedCount;
+    }
+
+    /**
+     * Arama motorları (JSON-LD Product Schema, Google Merchant Feed) ve AI sistemleri için
+     * ürün sayfasında görsel tanıtımı bozmadan arka planda kullanılan zengin SEO metnini üretir.
+     */
+    public function getSeoDescriptionText(): string
+    {
+        return static::buildSeoText($this);
+    }
+
+    /**
+     * Ürün için zengin düz metin SEO açıklaması üretir (Tanıtım alanında yazı göstermeden SEO gücünü korur).
+     */
+    public static function buildSeoText(Product $product): string
+    {
+        $deliveryTime = $product->delivery_time ?: '1-3 iş günü';
+
+        if (!$product->isShoeModel()) {
+            $short = trim(strip_tags((string) $product->short_description));
+            $name = static::stripSporFromTitle(trim((string) ($product->name ?: 'Patenli Ayakkabı Aksesuarı')));
+            $base = $short !== '' ? $short : "{$name}, güvenli ve konforlu kullanım için tasarlanmış orijinal üründür.";
+            return trim("{$base} Siparişleriniz ortalama {$deliveryTime} içinde hızlı kargoya verilir ve 14 gün değişim/iade güvencesiyle sunulur.");
+        }
+
         $modelTitle = $product->getModelTitleWithKeyword();
         $category = $product->relationLoaded('categories')
             ? $product->categories->first()?->name
@@ -503,63 +612,10 @@ class Product extends Model
             default    => null,
         };
 
-        $hedefKitle = collect([$genderLabel, $ageLabel])->filter()->unique()->implode(' ');
-        $deliveryTime = $product->delivery_time ?: '1-3 iş günü';
+        $hedefKitle = collect([$genderLabel, $ageLabel])->filter()->unique()->implode(' ') ?: 'çocuk ve genç';
+        $brandPart = $brand !== '' ? " {$brand} marka" : '';
+        $categoryPart = $category ? " {$category} koleksiyonunda yer alan bu patenli ayakkabı," : ' Bu özel tasarım patenli ayakkabı modeli,';
 
-        // Mevcut HTML içerisindeki görsel/video bloklarını koru
-        $preservedMedia = '';
-        if (!empty($existingHtml)) {
-            if (preg_match_all('/<(figure\b[^>]*>.*?<\/figure>|video\b[^>]*>.*?<\/video>|iframe\b[^>]*>.*?<\/iframe>|img\b[^>]*>)/is', $existingHtml, $matches)) {
-                $uniqueMedia = array_unique($matches[0]);
-                $filteredMedia = [];
-                foreach ($uniqueMedia as $mediaItem) {
-                    // Eğer img zaten bir figure içinde yakalandıysa mükerrer ekleme
-                    if (str_starts_with(strtolower($mediaItem), '<img')) {
-                        $alreadyInsideFigure = false;
-                        foreach ($uniqueMedia as $other) {
-                            if ($other !== $mediaItem && str_contains($other, $mediaItem)) {
-                                $alreadyInsideFigure = true;
-                                break;
-                            }
-                        }
-                        if ($alreadyInsideFigure) {
-                            continue;
-                        }
-                    }
-                    $filteredMedia[] = $mediaItem;
-                }
-                if (!empty($filteredMedia)) {
-                    $preservedMedia = "\n" . implode("\n", $filteredMedia);
-                }
-            }
-        }
-
-        $html = '<h2>' . e($modelTitle) . '</h2>';
-
-        // 1. Giriş ve Model Tanıtımı
-        $intro = '<p><strong>' . e($modelTitle) . '</strong>';
-        if ($hedefKitle) {
-            $intro .= ', ' . e($hedefKitle) . ' kullanıcılar için özel olarak tasarlanmış';
-        } else {
-            $intro .= ', çocuk ve genç kullanıcılar için özel olarak tasarlanmış';
-        }
-        if ($brand) {
-            $intro .= ' <strong>' . e($brand) . '</strong> marka';
-        }
-        $intro .= ' yeni nesil bir <strong>Patenli Ayakkabı</strong> modelidir.';
-        if ($category) {
-            $intro .= ' ' . e($category) . ' koleksiyonunda yer alan bu patenli ayakkabı,';
-        } else {
-            $intro .= ' Bu özel tasarım patenli ayakkabı modeli,';
-        }
-        $intro .= ' hem günlük spor ayakkabı konforunu hem de paten sürüş heyecanını tek bir üründe birleştirir.</p>';
-        $html .= $intro;
-
-        // 2. 2'si 1 Arada Mekanizma Açıklaması
-        $html .= '<h3>2\'si 1 Arada Tasarım: Hem Patenli Ayakkabı Hem Günlük Spor Ayakkabı</h3>';
-        $html .= '<p>Topuk kısmında yer alan emniyet kilitli gizli mekanizma sayesinde <strong>patenli ayakkabı</strong> tekerleklerini saniyeler içinde açabilir veya taban yuvasına gizleyebilirsiniz. Tekerlekler kapatıldığında okulda, alışveriş merkezinde ve günlük yürüyüşlerde standart bir sneaker spor ayakkabı olarak rahatça kullanılır; düz zeminlerde ise tek hamlede eğlenceli bir patene dönüşür.</p>';
-
-        // 3. Özellikler Listesi (Dinamik)
         $featureKeys = $product->relationLoaded('features')
             ? $product->features->pluck('feature_key')->toArray()
             : ($product->exists ? $product->features()->pluck('feature_key')->toArray() : []);
@@ -567,38 +623,32 @@ class Product extends Model
             $featureKeys = static::guessFeatures($product);
         }
 
-        if (!empty($featureKeys)) {
-            $html .= '<h3>Öne Çıkan Patenli Ayakkabı Özellikleri</h3>';
-            $html .= '<ul>';
-            foreach ($featureKeys as $key) {
-                $label = ProductFeature::getLabel($key);
-                $desc = ProductFeature::getDescription($key);
-                $html .= '<li>' . e($label) . ($desc ? ' — ' . e($desc) : '') . '</li>';
+        $featureNames = [];
+        foreach ($featureKeys as $key) {
+            $label = ProductFeature::getLabel($key);
+            if ($label) {
+                $featureNames[] = $label;
             }
-            if ($genderLabel) {
-                $html .= '<li>👤 ' . e($genderLabel) . ' Patenli Ayakkabı modeli</li>';
-            }
-            if ($brand) {
-                $html .= '<li>🏷️ ' . e($brand) . ' marka güvencesi ve dayanıklı dış yüzey</li>';
-            }
-            $html .= '</ul>';
         }
+        $featureSentence = !empty($featureNames)
+            ? ' Öne çıkan özellikleri: ' . implode(', ', array_unique($featureNames)) . '.'
+            : '';
 
-        // 4. Numara Seçimi ve Kullanım Önerisi
-        $html .= '<h3>Patenli Ayakkabı Numara Seçimi &amp; Kullanım Önerisi</h3>';
-        $html .= '<p><strong>Patenli Ayakkabı</strong> modellerinde iç tabandaki gizli tekerlek mekanizması ve kalın çorapla kullanım konforu göz önünde bulundurularak günlük giyilen spor ayakkabı numarasından <strong>1 numara büyük</strong> tercih edilmesi tavsiye edilir.</p>';
+        return trim(
+            "{$modelTitle}, {$hedefKitle} kullanıcılar için özel olarak tasarlanmış{$brandPart} yeni nesil 2'si 1 arada Patenli Ayakkabı modelidir."
+            . "{$categoryPart} topuk kısmındaki emniyet kilitli gizlenebilir tekerlek mekanizması sayesinde tek tuşla hem eğlenceli bir patene hem de günlük yürüyüşe uygun konforlu bir sneaker ayakkabıya dönüşür."
+            . $featureSentence
+            . " İç tabandaki gizli tekerlek mekanizması ve kalın çorapla rahat kullanım için günlük ayakkabı numarasından 1 numara büyük tercih edilmesi önerilir."
+            . " Hızlı ve güvenli kargo ile ortalama {$deliveryTime} içinde sevk edilir; 14 gün ücretsiz numara değişimi ve kolay iade güvencesiyle sunulur."
+        );
+    }
 
-        // 5. Kargo & Teslimat
-        $html .= '<h3>Kargo, Teslimat &amp; Değişim Güvencesi</h3>';
-        $html .= '<p>✅ <strong>Hızlı ve Güvenli Kargo</strong> ile özel kutusunda kapınıza kadar teslim edilir. ';
-        $html .= 'Siparişleriniz ortalama <strong>' . e($deliveryTime) . '</strong> içinde kargoya verilir. ';
-        $html .= '14 gün içerisinde ücretsiz numara değişimi, kolay iade ve güvenli ödeme seçenekleri ile <strong>' . e($modelTitle) . '</strong> siparişinizi gönül rahatlığıyla oluşturabilirsiniz.</p>';
-
-        if ($preservedMedia !== '') {
-            $html .= $preservedMedia;
-        }
-
-        return $html;
+    /**
+     * Geriye dönük uyumluluk: Tanıtım (description) alanı artık yalnızca görsel/medya içerir.
+     */
+    public static function buildShoeDescriptionHtml(Product $product, ?string $existingHtml = null): string
+    {
+        return static::extractMediaOnlyHtml($existingHtml, $product) ?? '';
     }
 
     /**
@@ -725,9 +775,8 @@ class Product extends Model
             $this->short_description = static::buildShoeShortDescription($this);
         }
 
-        if ($forceDescriptions || empty($this->description) || !str_contains(mb_strtolower($this->description), 'patenli ayakkabı')) {
-            $this->description = static::buildShoeDescriptionHtml($this, $this->description);
-        }
+        // Tanıtım (description) alanında yalnızca görseller tutulur, metinler temizlenir
+        $this->description = static::extractMediaOnlyHtml($this->description, $this);
 
         if ($forceSeo || empty($this->meta_title) || !str_contains(mb_strtolower($this->meta_title), 'patenli ayakkabı')) {
             $this->meta_title = static::buildShoeMetaTitle($this);
@@ -760,104 +809,26 @@ class Product extends Model
     }
 
     /**
-     * Kısa açıklama ve açıklamayı otomatik üret
+     * Kısa açıklamayı otomatik üret (Tanıtım alanı yalnızca görseller için ayrılmıştır)
      */
     protected static function autoFillContent(Product $product): void
     {
+        $product->description = static::extractMediaOnlyHtml($product->description, $product);
+
         if ($product->isShoeModel()) {
             if (empty($product->short_description)) {
                 $product->short_description = static::buildShoeShortDescription($product);
-            }
-            if (empty($product->description)) {
-                $product->description = static::buildShoeDescriptionHtml($product);
             }
             return;
         }
 
         $name = $product->name;
-        $category = $product->categories()->first()?->name;
-        $brand = $product->brand;
-        $gender = $product->gender;
-        $ageGroup = $product->age_group;
-        $price = $product->discount_price ?? $product->price;
-
-        $genderLabel = match ($gender) {
-            'erkek'       => 'Erkek',
-            'kadin'       => 'Kadın',
-            'erkek_cocuk' => 'Erkek Çocuk',
-            'kiz_cocuk'   => 'Kız Çocuk',
-            'unisex'      => 'Unisex',
-            default       => null,
-        };
-
-        $ageLabel = match ($ageGroup) {
-            'cocuk'    => 'Çocuk',
-            'genc'     => 'Genç',
-            'yetiskin' => 'Yetişkin',
-            default    => null,
-        };
-
-        $hedefKitle = collect([$genderLabel, $ageLabel])->filter()->unique()->implode(' ');
 
         // ========================================
         // KISA AÇIKLAMA (max 500 karakter)
         // ========================================
         if (empty($product->short_description)) {
             $product->short_description = "Işıklı tasarım, sportif stil ve paten keyfi bir arada! {$name}, çocukların her adımını daha eğlenceli hale getirirken konforlu yapısıyla günlük kullanıma da uyum sağlar.";
-        }
-
-        // ========================================
-        // AÇIKLAMA (HTML - detaylı ürün açıklaması)
-        // ========================================
-        if (empty($product->description)) {
-            $html = '<h2>' . e($name) . '</h2>';
-
-            // Giriş paragrafı
-            $intro = '<p>';
-            $intro .= '<strong>' . e($name) . '</strong>';
-            if ($hedefKitle) {
-                $intro .= ', ' . e($hedefKitle) . ' için özel olarak tasarlanmış';
-            }
-            if ($brand) {
-                $intro .= ' ' . e($brand) . ' marka';
-            }
-            $intro .= ' patenli ayakkabı aksesuarıdır.';
-            if ($category) {
-                $intro .= ' ' . e($category) . ' kategorisindeki bu model,';
-            }
-            $intro .= ' hem şık tasarımı hem de dayanıklı yapısıyla öne çıkmaktadır.</p>';
-            $html .= $intro;
-
-            // Özellikler listesi (dinamik)
-            $featureKeys = $product->features()->pluck('feature_key')->toArray();
-            if (empty($featureKeys)) {
-                $featureKeys = static::guessFeatures($product);
-            }
-
-            if (!empty($featureKeys)) {
-                $html .= '<h3>Ürün Özellikleri</h3>';
-                $html .= '<ul>';
-                foreach ($featureKeys as $key) {
-                    $label = ProductFeature::getLabel($key);
-                    $desc = ProductFeature::getDescription($key);
-                    $html .= '<li>' . e($label) . ($desc ? ' — ' . e($desc) : '') . '</li>';
-                }
-                if ($genderLabel) {
-                    $html .= '<li>👤 ' . e($genderLabel) . ' modeli</li>';
-                }
-                if ($brand) {
-                    $html .= '<li>🏷️ ' . e($brand) . ' marka güvencesi</li>';
-                }
-                $html .= '</ul>';
-            }
-
-            // Kargo bilgisi
-            $html .= '<h3>Kargo & Teslimat</h3>';
-            $html .= '<p>✅ <strong>Ücretsiz kargo</strong> ile kapınıza kadar teslim. ';
-            $html .= 'Siparişleriniz 1-3 iş günü içinde kargoya verilir. ';
-            $html .= 'Güvenli ödeme seçenekleri ile gönül rahatlığıyla alışveriş yapabilirsiniz.</p>';
-
-            $product->description = $html;
         }
     }
 

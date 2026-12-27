@@ -299,7 +299,7 @@ class AiShoppingService
                              "FİYAT: " . number_format($p->discount_price ?: $p->price, 2) . " TL\n" .
                              "MEVCUT NUMARALAR: {$sizes}\n" .
                              "TEKNİK ÖZELLİKLER: {$specsText}\n" .
-                             "AÇIKLAMA: " . strip_tags($p->short_description ?: $p->description) . "\n" .
+                             "AÇIKLAMA: " . $p->getSeoDescriptionText() . "\n" .
                              "AI ÖZETİ VE HAP BİLGİ: {$aeoSummary}\n" .
                              "TESLİMAT VE İADE: 1-3 iş günü hızlı kargo, 14 gün ücretsiz koşulsuz değişim.";
 

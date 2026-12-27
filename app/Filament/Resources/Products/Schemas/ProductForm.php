@@ -67,7 +67,7 @@ class ProductForm
 
                                 \Filament\Schemas\Components\Actions::make([
                                     \Filament\Actions\Action::make('generate_descriptions')
-                                        ->label('✨ Patenli Ayakkabı Açıklaması Üret')
+                                        ->label('✨ Kısa Açıklama & SEO Üret (Tanıtımı Görsel Tut)')
                                         ->icon('heroicon-o-sparkles')
                                         ->color('success')
                                         ->size('sm')
@@ -90,11 +90,11 @@ class ProductForm
                                             $tempProduct->requires_size = (bool) ($get('requires_size') ?? true);
 
                                             $set('short_description', \App\Models\Product::buildShoeShortDescription($tempProduct));
-                                            $set('description', \App\Models\Product::buildShoeDescriptionHtml($tempProduct, (string) $get('description')));
+                                            $set('description', \App\Models\Product::extractMediaOnlyHtml((string) $get('description'), $tempProduct));
 
                                             \Filament\Notifications\Notification::make()
-                                                ->title('Açıklamalar Güncellendi')
-                                                ->body('Kısa açıklama ve tanıtım metni "Patenli Ayakkabı" odaklı olarak güncellendi.')
+                                                ->title('Kısa Açıklama Güncellendi & Tanıtım Yazıları Temizlendi')
+                                                ->body('Kısa açıklama üretildi, Tanıtım alanında ise yalnızca görseller bırakıldı. SEO metni arka planda (Schema & Merchant) otomatik sunulur.')
                                                 ->success()
                                                 ->send();
                                         }),
@@ -108,7 +108,12 @@ class ProductForm
                                     ->columnSpanFull(),
 
                                 RichEditor::make('description')
-                                    ->label('Tanıtım')
+                                    ->label('Tanıtım (Sadece Görsel)')
+                                    ->toolbarButtons([
+                                        ['attachFiles'],
+                                        ['undo', 'redo'],
+                                    ])
+                                    ->helperText('Bu alanda yalnızca ürün tanıtım görselleri gösterilir (yazılar otomatik kaldırılır). Detaylı SEO metni arka planda JSON-LD Schema, Google Merchant ve görsel alt etiketleri üzerinden arama motorlarına otomatik iletilir.')
                                     ->fileAttachmentsDisk('public')
                                     ->fileAttachmentsDirectory('product-descriptions')
                                     ->fileAttachmentsVisibility('public')

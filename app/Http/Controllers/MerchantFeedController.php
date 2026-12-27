@@ -142,9 +142,9 @@ class MerchantFeedController extends Controller
         }
         $xml .= '      <title>' . htmlspecialchars(mb_substr($seoTitle, 0, 150), ENT_XML1, 'UTF-8') . '</title>' . "\n";
 
-        // Açıklama (HTML strip, max 5000 karakter)
+        // Açıklama (Arka plan zengin SEO metni, max 5000 karakter)
         $description = mb_substr(
-            strip_tags($product->short_description ?: $product->description ?: $product->name),
+            $product->getSeoDescriptionText(),
             0,
             5000
         );

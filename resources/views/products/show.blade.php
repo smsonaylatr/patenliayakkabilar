@@ -23,7 +23,7 @@
                 '@type' => 'Product',
                 'name' => $product->name,
                 'image' => [$product->og_image_url ?? $product->images->skip(1)->first()?->image_url ?? $product->images->first()?->image_url ?? asset('whatsapp-cover.png')],
-                'description' => Str::limit(strip_tags($product->short_description), 200),
+                'description' => $product->getSeoDescriptionText(),
                 'sku' => !empty($product->sku) ? $product->sku : ('SKU-' . $product->id),
                 'offers' => [
                     '@type' => 'Offer',
@@ -295,7 +295,11 @@
                     {{-- ========================================
                          AKORDİYON — Minimalist
                     ======================================== --}}
-                    <div class="mt-8 divide-y divide-gray-100" x-data="{ openPanel: window.innerWidth < 1024 ? 'description' : '' }">
+                    @php
+                        $visualDescription = \App\Models\Product::extractMediaOnlyHtml($product->description, $product);
+                        $defaultMobilePanel = $visualDescription ? 'description' : 'features';
+                    @endphp
+                    <div class="mt-8 divide-y divide-gray-100" x-data="{ openPanel: window.innerWidth < 1024 ? '{{ $defaultMobilePanel }}' : '' }">
 
                         {{-- 1. ÖNE ÇIKAN ÖZELLİKLER --}}
                         @php $featureLabels = $product->getFeatureLabels(); @endphp
@@ -436,15 +440,15 @@
                             </div>
                         </div>
 
-                        {{-- 5. TANITIM (ÜRÜN AÇIKLAMASI) --}}
-                        @if($product->description)
+                        {{-- 5. TANITIM (SADECE GÖRSEL) --}}
+                        @if($visualDescription)
                         <div>
                             <button
                                 @click="window.innerWidth >= 1024 ? $dispatch('toggle-tanitim') : (openPanel = openPanel === 'description' ? '' : 'description')"
                                 class="w-full flex items-center justify-between py-4 text-left group"
                             >
                                 <div class="flex items-center gap-4">
-                                    <i class="fa-solid fa-file-lines text-gray-400 text-sm w-6 flex-shrink-0 text-center"></i>
+                                    <i class="fa-solid fa-image text-gray-400 text-sm w-6 flex-shrink-0 text-center"></i>
                                     <span class="text-sm font-semibold text-gray-900">Ürün Tanıtımı</span>
                                 </div>
                                 <i class="fa-solid fa-chevron-down text-xs text-gray-400 transition-transform duration-300"
@@ -453,8 +457,8 @@
                             </button>
                             <div class="accordion-content lg:hidden" :class="openPanel === 'description' ? 'open' : ''">
                                 <div class="pb-4">
-                                    <div class="prose prose-sm prose-gray max-w-none text-gray-700 leading-relaxed prose-img:rounded-2xl prose-img:w-full prose-img:shadow-sm prose-headings:font-bold prose-a:text-emerald-600">
-                                        {!! $product->description !!}
+                                    <div class="prose prose-sm prose-gray max-w-none prose-img:rounded-2xl prose-img:w-full prose-img:shadow-sm prose-p:my-2">
+                                        {!! $visualDescription !!}
                                     </div>
                                 </div>
                             </div>
@@ -472,8 +476,8 @@
                 </div>
             </div>
 
-            <!-- 4. TANITIM (Masaüstü Tam Genişlik) -->
-            @if($product->description)
+            <!-- 4. TANITIM (Masaüstü Tam Genişlik - Sadece Görsel) -->
+            @if($visualDescription)
             <style>
                 @media (min-width: 1024px) {
                     #tanitim-bolumu .prose img,
@@ -489,8 +493,8 @@
             <div x-data="{ showTanitim: false }" @toggle-tanitim.window="showTanitim = !showTanitim; if(showTanitim) { setTimeout(() => { $el.scrollIntoView({behavior: 'smooth'}) }, 250) }">
                 <div id="tanitim-bolumu" class="hidden lg:block mt-0 pt-10 border-t border-gray-100 px-4 sm:px-0 relative z-10 accordion-content" :class="showTanitim ? 'open' : ''">
                     <div>
-                        <div class="prose prose-lg prose-gray max-w-none text-gray-700 leading-relaxed prose-headings:font-bold prose-a:text-emerald-600 pb-10">
-                            {!! $product->description !!}
+                        <div class="prose prose-lg prose-gray max-w-none prose-p:my-3 pb-10">
+                            {!! $visualDescription !!}
                         </div>
                     </div>
                 </div>
@@ -539,6 +543,7 @@
     </script>
     @php
         $aeoSummary = app(\App\Services\AiShoppingService::class)->getAeoSummaryText($product);
+        $seoDescriptionText = $product->getSeoDescriptionText();
     @endphp
     <!-- Embedded Machine-Readable Context for LLMs (OpenAI, Anthropic, Perplexity, Gemini) -->
     <script type="text/markdown" id="ai-product-context">
@@ -548,6 +553,8 @@
     - Marka: {{ $product->brand ?: 'Patenli Ayakkabılar®' }}
     - Kargo: {{ $product->delivery_time ?: '1-3 iş günü' }}
     - İade: 14 gün ücretsiz değişim ve iade garantisi
+    ## Ürün Detaylı SEO Bilgisi
+    {{ $seoDescriptionText }}
     ## AI Hızlı Özeti (TL;DR)
     {{ $aeoSummary }}
     </script>

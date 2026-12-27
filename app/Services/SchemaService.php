@@ -261,13 +261,14 @@ class SchemaService
         $parentSku = self::sanitizeSku($rawParentSku, 'SKU-' . $product->id);
         $cleanProductName = Product::stripSporFromTitle($product->name);
         $cleanProductSlug = Product::stripSporFromSlug($product->slug);
+        $seoDescription = $product->getSeoDescriptionText();
 
         $data = [
             '@context'    => 'https://schema.org',
             '@type'       => 'Product',
             '@id'         => $appUrl . '/urun/' . $cleanProductSlug . '#product',
             'name'        => $cleanProductName,
-            'description' => strip_tags($product->short_description ?: ($product->description ?: $cleanProductName)),
+            'description' => $seoDescription,
             'sku'         => $parentSku,
             'url'         => $appUrl . '/urun/' . $cleanProductSlug,
             'isRelatedTo' => [
@@ -381,7 +382,7 @@ class SchemaService
                     '@type' => 'Product',
                     'name' => $cleanProductName . ($vColor ? ' - ' . $vColor : '') . ($vSize ? ' (' . $vSize . ')' : ''),
                     'sku' => $variantSku,
-                    'description' => strip_tags($product->short_description ?: ($product->description ?: $cleanProductName)),
+                    'description' => $seoDescription,
                     'offers' => $variantOffer,
                 ];
 
