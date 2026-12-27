@@ -147,5 +147,14 @@
 | Proje Yolu | `/var/www/vhosts/patenliayakkabilar.com/httpdocs` |
 | SSH Yöntemi | Python paramiko (Windows ssh interaktif şifre desteklemediği için) |
 
-> **Son güncelleme:** 2026-08-26
+> **Son güncelleme:** 2026-12-27
 > **Güncelleyen:** Phoenix CTO Agent
+
+---
+
+### 2026-12-27 — Porego 409 Conflict & API İç Sipariş Numarası Eşleştirme Düzeltmesi
+- **Sorun:** Ön ödemeli (Kredi Kartı / Havale) siparişler onaylandığında `OrderObserver` siparişi Porego'ya `skipBarcode=true` ile otomatik aktarıyor ve Porego kendi iç `orderNumber` (`API...`) numarasını üretiyordu. Admin panelden 📦 **Kargo Kodu Oluştur** veya toplu **Porego'ya Gönder** tıklandığında Porego `409 Conflict: Order with platformOrderNumber TR... already exists: orderNumber=API...` döndürüyor ve işlem hata veriyordu.
+- **Çözüm:**
+  - `PoregoApiService::sendOrder()` içinde HTTP `409 Conflict` (ve mükerrer sipariş yanıtları) yakalanarak hata mesajından `orderNumber=API...` değeri çıkarıldı ve `Cache` üzerinde `TR... -> API...` eşleşmesi saklandı.
+  - `findPoregoOrderData()`, `createBarcode()`, `fetchAndSaveOrderTracking()` ve `updateOrderStatusInPorego()` (`PUT /orders/{orderNumber}/cancel` OpenAPI standardı dahil) hem Porego `API...` numarasıyla hem de Merchant API sayfalı listesiyle (`GET /orders`) çalışacak şekilde güçlendirildi.
+  - `OrdersTable` `sendToPorego` aksiyonunda mevcut Porego kaydıyla eşleşme sağlandığında sipariş durumu `Hazırlanıyor` / `Kargoda` olarak güncellenip `porego_sync_locked` kilidi açıldı.

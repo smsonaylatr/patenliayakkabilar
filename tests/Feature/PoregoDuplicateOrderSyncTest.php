@@ -179,13 +179,14 @@ class PoregoDuplicateOrderSyncTest extends TestCase
             'grand_total' => 2000,
         ]));
 
-        $putCalledOnApiOrderNo = false;
+        $cancelEndpointHit = false;
 
         Http::fake([
+            '*/merchant-api/v1/orders/TR137825/cancel' => Http::response([], 404),
             '*/merchant-api/v1/orders/TR137825' => Http::response([], 404),
-            '*/merchant-api/v1/orders/API11223344' => function ($request) use (&$putCalledOnApiOrderNo) {
-                if ($request->method() === 'PUT' && ($request['status'] ?? null) === 'CANCELLED') {
-                    $putCalledOnApiOrderNo = true;
+            '*/merchant-api/v1/orders/API11223344/cancel' => function ($request) use (&$cancelEndpointHit) {
+                if ($request->method() === 'PUT') {
+                    $cancelEndpointHit = true;
                     return Http::response(['status' => 'CANCELLED'], 200);
                 }
 
@@ -197,7 +198,7 @@ class PoregoDuplicateOrderSyncTest extends TestCase
                         'id' => 778899,
                         'orderNumber' => 'API11223344',
                         'platformOrderNumber' => 'TR137825',
-                        'status' => 'CREATED',
+                        'status' => 'NEW',
                     ],
                 ],
                 'last' => true,
@@ -207,6 +208,6 @@ class PoregoDuplicateOrderSyncTest extends TestCase
         $updated = app(PoregoApiService::class)->updateOrderStatusInPorego($order, 'CANCELLED');
 
         $this->assertTrue($updated);
-        $this->assertTrue($putCalledOnApiOrderNo);
+        $this->assertTrue($cancelEndpointHit);
     }
 }

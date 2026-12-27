@@ -124,12 +124,25 @@ class PoregoApiService
             'Content-Type' => 'application/json',
         ];
 
-        $candidates = array_values(array_unique(array_filter([
-            $this->getCachedPoregoOrderNumber($order),
-            trim((string) $order->order_number),
-        ])));
+        $isCancel = strtoupper($poregoStatus) === 'CANCELLED';
 
-        foreach ($candidates as $identifier) {
+        $tryUpdateIdentifier = function (string $identifier) use ($headers, $apiUrl, $poregoStatus, $isCancel, $order): bool {
+            // Porego OpenAPI standardı: İptal işlemi PUT /orders/{orderNumber}/cancel uç noktasıyla yapılır
+            if ($isCancel) {
+                try {
+                    $cancelResp = Http::withHeaders($headers)
+                        ->timeout(10)
+                        ->put("{$apiUrl}/orders/{$identifier}/cancel");
+
+                    if ($cancelResp->successful()) {
+                        Log::info("Porego siparişi iptal edildi (/cancel): #{$order->order_number} ({$identifier})");
+                        return true;
+                    }
+                } catch (\Throwable $e) {
+                    Log::warning("Porego /cancel denemesi başarısız ({$identifier}): " . $e->getMessage());
+                }
+            }
+
             try {
                 $resp = Http::withHeaders($headers)
                     ->timeout(10)
@@ -142,6 +155,19 @@ class PoregoApiService
             } catch (\Throwable $e) {
                 Log::warning("Porego durum güncelleme denemesi başarısız ({$identifier}): " . $e->getMessage());
             }
+
+            return false;
+        };
+
+        $candidates = array_values(array_unique(array_filter([
+            $this->getCachedPoregoOrderNumber($order),
+            trim((string) $order->order_number),
+        ])));
+
+        foreach ($candidates as $identifier) {
+            if ($tryUpdateIdentifier($identifier)) {
+                return true;
+            }
         }
 
         // Doğrudan eşleşmediyse Porego'dan gerçek orderNumber (API...) değerini bulup tekrar dene
@@ -149,12 +175,7 @@ class PoregoApiService
             $existing = $this->findPoregoOrderData($order, $apiKey, $apiSecret, $apiUrl);
             $discoveredNo = trim((string) ($existing['orderNumber'] ?? ''));
             if ($discoveredNo !== '' && !in_array($discoveredNo, $candidates, true)) {
-                $resp = Http::withHeaders($headers)
-                    ->timeout(10)
-                    ->put("{$apiUrl}/orders/{$discoveredNo}", ['status' => $poregoStatus]);
-
-                if ($resp->successful()) {
-                    Log::info("Porego sipariş durumu keşfedilen numara ile güncellendi ({$poregoStatus}): #{$order->order_number} ({$discoveredNo})");
+                if ($tryUpdateIdentifier($discoveredNo)) {
                     return true;
                 }
             }
@@ -465,37 +486,6 @@ class PoregoApiService
                         $existingPoregoId = $existingOrderData['id'] ?? null;
                         if ($existingPoregoId) {
                             $this->updateOrderProductsViaDashboard((int) $existingPoregoId, $mappedItems, $order);
-                        }
-                    }
-
-                    // Merchant API PUT ile güncel sipariş/ürün bilgilerini best-effort senkronize et
-                    $updateIdentifiers = array_values(array_unique(array_filter([
-                        $resolvedPoregoNo ?: null,
-                        $order->order_number,
-                    ])));
-
-                    foreach ($updateIdentifiers as $identifier) {
-                        try {
-                            $updateResponse = Http::withHeaders([
-                                'X-Api-Key' => $apiKey,
-                                'X-Api-Secret' => $apiSecret,
-                                'Accept' => 'application/json',
-                                'Content-Type' => 'application/json',
-                            ])->timeout(10)->put("{$apiUrl}/orders/{$identifier}", $payload);
-
-                            if ($updateResponse->successful()) {
-                                $updatedJson = $updateResponse->json();
-                                if (is_array($updatedJson)) {
-                                    $this->saveTrackingFromResponse($order, $updatedJson);
-                                    if (empty($existingOrderData)) {
-                                        $existingOrderData = $updatedJson['data'] ?? $updatedJson['order'] ?? $updatedJson;
-                                    }
-                                }
-                                Log::info("Mevcut Porego siparişi PUT ile güncellendi: #{$order->order_number} ({$identifier})");
-                                break;
-                            }
-                        } catch (\Throwable $putEx) {
-                            Log::info("Porego PUT güncelleme atlandı ({$identifier}): " . $putEx->getMessage());
                         }
                     }
 
