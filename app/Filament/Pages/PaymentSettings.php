@@ -64,14 +64,14 @@ class PaymentSettings extends Page implements HasForms
                     ->description('Kapıda nakit veya kartla ödeme seçeneğini buradan yönetebilirsiniz.')
                     ->icon('heroicon-o-truck')
                     ->schema([
-                        Toggle::make('data.cod_enabled')
+                        Toggle::make('cod_enabled')
                             ->label('Kapıda Ödeme Aktif')
                             ->helperText('Bu seçenek kapatıldığında müşteriler checkout sayfasında kapıda ödeme seçeneğini göremez. Ürün bazlı kapıda ödeme ayarı da bu genel ayara bağlıdır.')
                             ->onIcon('heroicon-m-check')
                             ->offIcon('heroicon-m-x-mark')
                             ->onColor('success')
                             ->offColor('danger'),
-                        TextInput::make('data.cod_extra_fee')
+                        TextInput::make('cod_extra_fee')
                             ->label('Kapıda Ödeme Ek Ücreti')
                             ->numeric()
                             ->prefix('₺')
@@ -84,7 +84,7 @@ class PaymentSettings extends Page implements HasForms
                     ->description('Online kredi kartı ile ödeme seçeneği.')
                     ->icon('heroicon-o-credit-card')
                     ->schema([
-                        Toggle::make('data.credit_card_enabled')
+                        Toggle::make('credit_card_enabled')
                             ->label('Kredi Kartı Ödeme Aktif')
                             ->helperText('PayTR / iyzico üzerinden kredi kartı ile online ödeme.')
                             ->onIcon('heroicon-m-check')
@@ -97,7 +97,7 @@ class PaymentSettings extends Page implements HasForms
                     ->description('Banka havalesi ile ödeme seçeneği.')
                     ->icon('heroicon-o-building-library')
                     ->schema([
-                        Toggle::make('data.wire_transfer_enabled')
+                        Toggle::make('wire_transfer_enabled')
                             ->label('Havale / EFT Aktif')
                             ->helperText('Müşterilerin banka havalesi ile ödeme yapmasına izin ver.')
                             ->onIcon('heroicon-m-check')
@@ -105,7 +105,8 @@ class PaymentSettings extends Page implements HasForms
                             ->onColor('success')
                             ->offColor('danger'),
                     ]),
-            ]);
+            ])
+            ->statePath('data');
     }
 
     protected function getHeaderActions(): array
@@ -121,7 +122,8 @@ class PaymentSettings extends Page implements HasForms
 
     public function save(): void
     {
-        $data = $this->form->getState()['data'];
+        $state = $this->form->getState();
+        $data = isset($state['data']) && is_array($state['data']) ? $state['data'] : $state;
 
         // En az bir ödeme yöntemi açık olmalı
         $enabledCount = collect(['cod_enabled', 'credit_card_enabled', 'wire_transfer_enabled'])

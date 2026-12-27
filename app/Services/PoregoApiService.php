@@ -25,6 +25,147 @@ class PoregoApiService
     }
 
     /**
+     * Porego hata mesajından veya yanıt gövdesinden Porego iç sipariş numarasını (ör: API8402805072515) çıkarır.
+     */
+    public function extractPoregoOrderNumberFromError(string $errorMessage, ?array $responseJson = null): ?string
+    {
+        if (is_array($responseJson)) {
+            $fromJson = $responseJson['orderNumber']
+                ?? ($responseJson['existingOrderNumber']
+                ?? ($responseJson['data']['orderNumber']
+                ?? ($responseJson['order']['orderNumber'] ?? null)));
+
+            if (!empty($fromJson) && is_string($fromJson)) {
+                return trim($fromJson);
+            }
+        }
+
+        if (preg_match('/orderNumber\s*[=:]\s*([A-Za-z0-9_-]+)/i', $errorMessage, $matches)) {
+            return trim($matches[1]);
+        }
+
+        return null;
+    }
+
+    /**
+     * Porego yanıtının "sipariş zaten mevcut" (409 Conflict / duplicate) hatası olup olmadığını tespit eder.
+     */
+    protected function isOrderAlreadyExistsResponse(int $status, string $errorMessage): bool
+    {
+        if ($status === 409) {
+            return true;
+        }
+
+        if (in_array($status, [400, 422], true)) {
+            return (bool) preg_match('/already\s*exists|zaten\s*(mevcut|kay[ıi]tl[ıi])|duplicate|mükerrer|mukerrer|conflict/iu', $errorMessage);
+        }
+
+        return false;
+    }
+
+    /**
+     * Sitenin sipariş numarası (TR...) ile Porego'nun iç sipariş numarası (API...) eşleşmesini önbelleğe alır.
+     */
+    protected function cachePoregoOrderReference(?string $platformOrderNumber, ?array $poregoOrderData = null, ?string $poregoOrderNumber = null): void
+    {
+        $cleanPlatformNo = trim((string) $platformOrderNumber);
+        if ($cleanPlatformNo === '') {
+            return;
+        }
+
+        $resolvedPoregoNo = trim((string) ($poregoOrderData['orderNumber'] ?? $poregoOrderNumber ?? ''));
+        if ($resolvedPoregoNo === '' || $resolvedPoregoNo === $cleanPlatformNo) {
+            return;
+        }
+
+        try {
+            \Illuminate\Support\Facades\Cache::put("porego_order_no_{$cleanPlatformNo}", $resolvedPoregoNo, now()->addDays(30));
+        } catch (\Throwable $e) {
+            // Cache erişim hatası akışı kesmemeli
+        }
+    }
+
+    /**
+     * Önbellekte kayıtlı Porego iç sipariş numarasını (API...) döndürür.
+     */
+    public function getCachedPoregoOrderNumber(Order $order): ?string
+    {
+        $cleanPlatformNo = trim((string) $order->order_number);
+        if ($cleanPlatformNo === '') {
+            return null;
+        }
+
+        try {
+            $cached = \Illuminate\Support\Facades\Cache::get("porego_order_no_{$cleanPlatformNo}");
+            return is_string($cached) && trim($cached) !== '' ? trim($cached) : null;
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
+     * Porego'daki siparişin durumunu (CANCELLED, RETURNED vb.) günceller.
+     * Porego kendi iç orderNumber (API...) değerini kullanıyorsa otomatik çözümler.
+     */
+    public function updateOrderStatusInPorego(Order $order, string $poregoStatus): bool
+    {
+        $apiKey = \App\Models\Setting::where('key', 'porego_api_key')->value('value') ?: $this->apiKey;
+        $apiSecret = \App\Models\Setting::where('key', 'porego_api_secret')->value('value') ?: $this->apiSecret;
+        $apiUrl = \App\Models\Setting::where('key', 'porego_api_url')->value('value') ?: $this->apiUrl;
+
+        if (!$apiKey || !$apiSecret) {
+            return false;
+        }
+
+        $headers = [
+            'X-Api-Key' => $apiKey,
+            'X-Api-Secret' => $apiSecret,
+            'Accept' => 'application/json',
+            'Content-Type' => 'application/json',
+        ];
+
+        $candidates = array_values(array_unique(array_filter([
+            $this->getCachedPoregoOrderNumber($order),
+            trim((string) $order->order_number),
+        ])));
+
+        foreach ($candidates as $identifier) {
+            try {
+                $resp = Http::withHeaders($headers)
+                    ->timeout(10)
+                    ->put("{$apiUrl}/orders/{$identifier}", ['status' => $poregoStatus]);
+
+                if ($resp->successful()) {
+                    Log::info("Porego sipariş durumu güncellendi ({$poregoStatus}): #{$order->order_number} ({$identifier})");
+                    return true;
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Porego durum güncelleme denemesi başarısız ({$identifier}): " . $e->getMessage());
+            }
+        }
+
+        // Doğrudan eşleşmediyse Porego'dan gerçek orderNumber (API...) değerini bulup tekrar dene
+        try {
+            $existing = $this->findPoregoOrderData($order, $apiKey, $apiSecret, $apiUrl);
+            $discoveredNo = trim((string) ($existing['orderNumber'] ?? ''));
+            if ($discoveredNo !== '' && !in_array($discoveredNo, $candidates, true)) {
+                $resp = Http::withHeaders($headers)
+                    ->timeout(10)
+                    ->put("{$apiUrl}/orders/{$discoveredNo}", ['status' => $poregoStatus]);
+
+                if ($resp->successful()) {
+                    Log::info("Porego sipariş durumu keşfedilen numara ile güncellendi ({$poregoStatus}): #{$order->order_number} ({$discoveredNo})");
+                    return true;
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::warning("Porego durum güncelleme fallback hatası (#{$order->order_number}): " . $e->getMessage());
+        }
+
+        return false;
+    }
+
+    /**
      * Siparişi Porego'ya gönderir (Kargo oluşturma işlemi)
      */
     public function sendOrder(Order $order, bool $skipBarcode = false)
@@ -232,23 +373,34 @@ class PoregoApiService
             ])->post("{$apiUrl}/orders", $payload);
 
             if ($response->successful()) {
-                $responseData = $response->json();
-                Log::info("Sipariş başarıyla Porego'ya iletildi. Sipariş No: {$order->order_number}", $responseData);
+                $responseData = $response->json() ?? [];
+                $orderPayload = is_array($responseData)
+                    ? ($responseData['data'] ?? $responseData['order'] ?? $responseData)
+                    : [];
+
+                $this->cachePoregoOrderReference($order->order_number, is_array($orderPayload) ? $orderPayload : null);
+                Log::info("Sipariş başarıyla Porego'ya iletildi. Sipariş No: {$order->order_number}", is_array($responseData) ? $responseData : []);
 
                 // Porego response'undan kargo takip kodunu anında kaydet
-                $this->saveTrackingFromResponse($order, $responseData);
+                $this->saveTrackingFromResponse($order, is_array($responseData) ? $responseData : null);
 
                 // Porego Dashboard API ile ürün bilgilerini güncelle
                 // (Merchant API products alanını etiket motoruna aktarmıyor - Porego bug)
-                $poregoOrderId = $responseData['id'] ?? null;
+                $poregoOrderId = $orderPayload['id'] ?? ($responseData['id'] ?? null);
                 if ($poregoOrderId) {
-                    $this->updateOrderProductsViaDashboard($poregoOrderId, $mappedItems, $order);
+                    $this->updateOrderProductsViaDashboard((int) $poregoOrderId, $mappedItems, $order);
                 }
 
                 // Porego'da otomatik barkod/kargo kodu oluştur (skipBarcode=true ise atla)
                 if (!$skipBarcode) {
                     try {
-                        $barcodeResult = $this->createBarcode($order, $apiKey, $apiSecret, $apiUrl);
+                        $barcodeResult = $this->createBarcode(
+                            $order,
+                            $apiKey,
+                            $apiSecret,
+                            $apiUrl,
+                            is_array($orderPayload) ? $orderPayload : null
+                        );
                         if ($barcodeResult['success']) {
                             Log::info("Kargo kodu otomatik oluşturuldu. Sipariş: #{$order->order_number}, Kod: {$order->cargo_tracking_code}");
                             return ['success' => true, 'message' => "Sipariş (#{$order->order_number}) Porego'ya aktarıldı ve kargo kodu oluşturuldu: {$order->cargo_tracking_code}"];
@@ -262,104 +414,144 @@ class PoregoApiService
 
                 return ['success' => true, 'message' => "Sipariş (#{$order->order_number}) başarıyla Porego'ya aktarıldı." . ($skipBarcode ? ' Barkod oluşturma bekleniyor.' : '')];
             } else {
+                $responseJson = is_array($response->json()) ? $response->json() : null;
                 $err = $response->json('message') ?: ($response->json('error') ?: $response->body());
                 if (empty($err)) {
                     $err = "HTTP " . $response->status();
                 }
 
-                // 400 Bad Request: Sipariş zaten Porego'da kayıtlı - PUT ile güncellemeyi dene
-                if ($response->status() === 400) {
-                    Log::info("Porego API 400: Sipariş zaten mevcut, mevcut sipariş verisi çekilip Dashboard API ile ürün güncellemesi deneniyor. Sipariş No: {$order->order_number}");
+                $knownPoregoOrderNumber = $this->extractPoregoOrderNumberFromError((string) $err, $responseJson);
+                if ($knownPoregoOrderNumber) {
+                    $this->cachePoregoOrderReference($order->order_number, null, $knownPoregoOrderNumber);
+                }
 
-                    // 1. Önce mevcut siparişi Porego'dan (Dashboard veya Merchant API) bulalım
+                $isDuplicate = $this->isOrderAlreadyExistsResponse($response->status(), (string) $err);
+                $existingOrderData = null;
+
+                if ($isDuplicate || $response->status() === 400) {
                     try {
-                        $existingOrderData = $this->findPoregoOrderData($order, $apiKey, $apiSecret, $apiUrl);
-                        if (!empty($existingOrderData)) {
-                            $this->saveTrackingFromResponse($order, $existingOrderData);
-
-                            $existingPoregoId = $existingOrderData['id'] ?? null;
-                            if ($existingPoregoId) {
-                                $updatedProducts = $this->updateOrderProductsViaDashboard((int)$existingPoregoId, $mappedItems, $order);
-                                if ($updatedProducts) {
-                                    try { $this->createBarcode($order, $apiKey, $apiSecret, $apiUrl); } catch (\Throwable $e) {}
-                                    return [
-                                        'success' => true,
-                                        'message' => "Mevcut sipariş (#{$order->order_number}) Porego'da bulundu ve ürün bilgileri başarıyla güncellendi!"
-                                    ];
-                                }
-                            }
-                        }
-                    } catch (\Throwable $getEx) {
-                        Log::warning("Porego mevcut sipariş bilgisi çekme hatası: " . $getEx->getMessage());
+                        $existingOrderData = $this->findPoregoOrderData(
+                            $order,
+                            $apiKey,
+                            $apiSecret,
+                            $apiUrl,
+                            $knownPoregoOrderNumber
+                        );
+                    } catch (\Throwable $findEx) {
+                        Log::warning("Porego mevcut sipariş bilgisi çekme hatası (#{$order->order_number}): " . $findEx->getMessage());
                     }
-                    
-                    // 2. Porego API'sinde standart güncelleme endpoint'lerini dene
-                    $updateEndpoints = [
-                        "{$apiUrl}/orders/{$order->order_number}",
-                        "{$apiUrl}/orders/{$order->id}",
-                    ];
-                    
-                    foreach ($updateEndpoints as $updateUrl) {
+                }
+
+                // 409 Conflict veya "already exists": Sipariş zaten Porego'da kayıtlı
+                // (Örn: Ödeme onaylandığında OrderObserver skipBarcode=true ile otomatik aktarmış,
+                //  ardından admin panelden "Kargo Kodu Oluştur" veya "Porego'ya Gönder" tetiklenmiş)
+                if ($isDuplicate || !empty($existingOrderData)) {
+                    $resolvedPoregoNo = trim((string) ($existingOrderData['orderNumber'] ?? $knownPoregoOrderNumber ?? ''));
+                    if ($resolvedPoregoNo !== '') {
+                        $this->cachePoregoOrderReference($order->order_number, $existingOrderData, $resolvedPoregoNo);
+                    }
+
+                    Log::info("Porego API ({$response->status()}): Sipariş zaten mevcut (#{$order->order_number}" . ($resolvedPoregoNo ? " -> {$resolvedPoregoNo}" : '') . "), mevcut kayıt senkronize ediliyor.");
+
+                    if (!empty($existingOrderData)) {
+                        $this->saveTrackingFromResponse($order, $existingOrderData);
+
+                        try {
+                            $this->fetchAndSaveOrderTracking($order, $existingOrderData);
+                        } catch (\Throwable $syncEx) {
+                            Log::warning("Porego mevcut sipariş takip senkronizasyon uyarısı: " . $syncEx->getMessage());
+                        }
+
+                        $existingPoregoId = $existingOrderData['id'] ?? null;
+                        if ($existingPoregoId) {
+                            $this->updateOrderProductsViaDashboard((int) $existingPoregoId, $mappedItems, $order);
+                        }
+                    }
+
+                    // Merchant API PUT ile güncel sipariş/ürün bilgilerini best-effort senkronize et
+                    $updateIdentifiers = array_values(array_unique(array_filter([
+                        $resolvedPoregoNo ?: null,
+                        $order->order_number,
+                    ])));
+
+                    foreach ($updateIdentifiers as $identifier) {
                         try {
                             $updateResponse = Http::withHeaders([
                                 'X-Api-Key' => $apiKey,
                                 'X-Api-Secret' => $apiSecret,
                                 'Accept' => 'application/json',
                                 'Content-Type' => 'application/json',
-                            ])->put($updateUrl, $payload);
-                            
+                            ])->timeout(10)->put("{$apiUrl}/orders/{$identifier}", $payload);
+
                             if ($updateResponse->successful()) {
-                                Log::info("Sipariş PUT ile güncellendi. Sipariş No: {$order->order_number}, URL: {$updateUrl}");
-                                $this->saveTrackingFromResponse($order, $updateResponse->json());
-                                try { $this->createBarcode($order, $apiKey, $apiSecret, $apiUrl); } catch (\Throwable $e) {}
-                                return ['success' => true, 'message' => "Sipariş (#{$order->order_number}) Porego'da güncellendi (ürün bilgileri dahil)."];
+                                $updatedJson = $updateResponse->json();
+                                if (is_array($updatedJson)) {
+                                    $this->saveTrackingFromResponse($order, $updatedJson);
+                                    if (empty($existingOrderData)) {
+                                        $existingOrderData = $updatedJson['data'] ?? $updatedJson['order'] ?? $updatedJson;
+                                    }
+                                }
+                                Log::info("Mevcut Porego siparişi PUT ile güncellendi: #{$order->order_number} ({$identifier})");
+                                break;
                             }
                         } catch (\Throwable $putEx) {
-                            Log::warning("Porego PUT denemesi başarısız: {$updateUrl} - " . $putEx->getMessage());
+                            Log::info("Porego PUT güncelleme atlandı ({$identifier}): " . $putEx->getMessage());
                         }
                     }
-                    
-                    // 3. PUT da çalışmadıysa, siparişi Porego'dan silip yeniden oluşturmayı dene
-                    try {
-                        $deleteResponse = Http::withHeaders([
-                            'X-Api-Key' => $apiKey,
-                            'X-Api-Secret' => $apiSecret,
-                            'Accept' => 'application/json',
-                        ])->delete("{$apiUrl}/orders/{$order->order_number}");
-                        
-                        if ($deleteResponse->successful() || $deleteResponse->status() === 204) {
-                            // Silme başarılı, yeniden oluştur
-                            $recreateResponse = Http::withHeaders([
-                                'X-Api-Key' => $apiKey,
-                                'X-Api-Secret' => $apiSecret,
-                                'Accept' => 'application/json',
-                                'Content-Type' => 'application/json',
-                            ])->post("{$apiUrl}/orders", $payload);
-                            
-                            if ($recreateResponse->successful()) {
-                                Log::info("Sipariş Porego'da silindi ve yeniden oluşturuldu. Sipariş No: {$order->order_number}");
-                                $recreateData = $recreateResponse->json();
-                                $this->saveTrackingFromResponse($order, $recreateData);
-                                
-                                if (!empty($recreateData['id'])) {
-                                    $this->updateOrderProductsViaDashboard($recreateData['id'], $mappedItems, $order);
-                                }
-                                
-                                try { $this->createBarcode($order, $apiKey, $apiSecret, $apiUrl); } catch (\Throwable $e) {}
-                                return ['success' => true, 'message' => "Sipariş (#{$order->order_number}) Porego'da silindi ve ürün bilgileriyle yeniden oluşturuldu."];
+
+                    // Barkod / kargo kodu isteniyorsa mevcut Porego kaydı üzerinden oluştur / çek
+                    if (!$skipBarcode) {
+                        $currentCode = trim((string) $order->cargo_tracking_code);
+                        $hasRealTracking = !empty($currentCode)
+                            && !str_starts_with($currentCode, '33')
+                            && $currentCode !== trim((string) $order->order_number)
+                            && $currentCode !== (string) $order->id;
+
+                        if ($hasRealTracking) {
+                            return [
+                                'success' => true,
+                                'already_exists' => true,
+                                'porego_order_number' => $resolvedPoregoNo ?: null,
+                                'message' => "Sipariş (#{$order->order_number}) Porego'da mevcut. Kargo kodu senkronize edildi: {$currentCode}",
+                            ];
+                        }
+
+                        try {
+                            $barcodeResult = $this->createBarcode(
+                                $order,
+                                $apiKey,
+                                $apiSecret,
+                                $apiUrl,
+                                $existingOrderData,
+                                $resolvedPoregoNo ?: null
+                            );
+
+                            if ($barcodeResult['success']) {
+                                return [
+                                    'success' => true,
+                                    'already_exists' => true,
+                                    'porego_order_number' => $resolvedPoregoNo ?: null,
+                                    'message' => $barcodeResult['message'] ?? "Mevcut Porego siparişi (#{$order->order_number}) için kargo kodu oluşturuldu.",
+                                ];
                             }
+                        } catch (\Throwable $barcodeEx) {
+                            Log::warning("Mevcut Porego siparişi barkod oluşturma uyarısı (#{$order->order_number}): " . $barcodeEx->getMessage());
                         }
-                    } catch (\Throwable $delEx) {
-                        Log::warning("Porego DELETE+POST denemesi başarısız: " . $delEx->getMessage());
                     }
-                    
-                    $msg = "Bu sipariş (#{$order->order_number}) Porego sisteminde zaten mevcut. Ürün bilgisi güncellenemedi. Porego panelinden kontrol edebilirsiniz.";
-                    return ['success' => false, 'message' => $msg];
+
+                    $refInfo = $resolvedPoregoNo ? " (Porego No: {$resolvedPoregoNo})" : '';
+                    return [
+                        'success' => true,
+                        'already_exists' => true,
+                        'porego_order_number' => $resolvedPoregoNo ?: null,
+                        'message' => "Sipariş (#{$order->order_number}) Porego sisteminde zaten kayıtlı{$refInfo}."
+                            . ($skipBarcode ? '' : ' Kargo barkodu Porego\'da işlendiğinde otomatik senkronize edilecektir.'),
+                    ];
                 }
 
                 Log::error("Porego API Sipariş Gönderim Hatası. Sipariş No: {$order->order_number}", [
                     'status' => $response->status(),
-                    'response' => $response->json(),
+                    'response' => $responseJson,
                     'payload' => $payload,
                 ]);
                 return ['success' => false, 'message' => "Porego API Hatası ({$response->status()}): {$err}"];
@@ -380,7 +572,14 @@ class PoregoApiService
      * 2. Başarısız olursa, Porego siparişi zaten trackingNumber atadığı için
      *    GET /orders ile sipariş bilgisini çekip tracking code'u kaydet
      */
-    public function createBarcode(Order $order, ?string $apiKey = null, ?string $apiSecret = null, ?string $apiUrl = null): array
+    public function createBarcode(
+        Order $order,
+        ?string $apiKey = null,
+        ?string $apiSecret = null,
+        ?string $apiUrl = null,
+        ?array $preloadedOrderData = null,
+        ?string $knownPoregoOrderNumber = null
+    ): array
     {
         $apiKey = $apiKey ?: (\App\Models\Setting::where('key', 'porego_api_key')->value('value') ?: $this->apiKey);
         $apiSecret = $apiSecret ?: (\App\Models\Setting::where('key', 'porego_api_secret')->value('value') ?: $this->apiSecret);
@@ -392,18 +591,33 @@ class PoregoApiService
             return ['success' => false, 'message' => 'API kimlik bilgileri eksik.'];
         }
 
-        // 1. Porego siparişinin ID'sini bul
-        $poregoOrderData = $this->findPoregoOrderData($order, $apiKey, $apiSecret, $apiUrl);
-        $poregoOrderId = $poregoOrderData['id'] ?? null;
+        // 1. Porego siparişinin verisini ve ID'sini bul
+        $poregoOrderData = !empty($preloadedOrderData)
+            ? $preloadedOrderData
+            : $this->findPoregoOrderData($order, $apiKey, $apiSecret, $apiUrl, $knownPoregoOrderNumber);
 
-        if (!$poregoOrderId) {
+        $poregoOrderId = $poregoOrderData['id'] ?? null;
+        $poregoOrderNumber = trim((string) (
+            $poregoOrderData['orderNumber']
+            ?? $knownPoregoOrderNumber
+            ?? $this->getCachedPoregoOrderNumber($order)
+            ?? ''
+        ));
+
+        if ($poregoOrderNumber !== '') {
+            $this->cachePoregoOrderReference($order->order_number, $poregoOrderData, $poregoOrderNumber);
+        }
+
+        if (empty($poregoOrderData) && $poregoOrderNumber === '') {
             Log::warning("Porego createBarcode: Sipariş Porego'da bulunamadı. Sipariş: #{$order->order_number}");
             return ['success' => false, 'message' => 'Sipariş Porego\'da bulunamadı. Önce siparişin Porego\'ya aktarıldığından emin olun.'];
         }
 
         // Mevcut tracking bilgisini kaydet
-        $this->saveTrackingFromResponse($order, $poregoOrderData);
-        Log::info("Porego createBarcode: Porego ID: {$poregoOrderId}, Sipariş: #{$order->order_number}");
+        if (!empty($poregoOrderData)) {
+            $this->saveTrackingFromResponse($order, $poregoOrderData);
+        }
+        Log::info("Porego createBarcode: Porego ID: " . ($poregoOrderId ?: 'N/A') . ", Porego No: " . ($poregoOrderNumber ?: $order->order_number) . ", Sipariş: #{$order->order_number}");
 
         // JWT token
         $jwtToken = '';
@@ -414,8 +628,8 @@ class PoregoApiService
             }
         }
 
-        // 2. Dashboard API: POST /shipments/bulk-job ile kargo oluştur
-        if (!empty($jwtToken)) {
+        // 2. Dashboard API: POST /shipments/bulk-job ile kargo oluştur (numeric Porego ID gerektirir)
+        if (!empty($jwtToken) && $poregoOrderId) {
             $dashHeaders = [
                 'Accept' => 'application/json',
                 'Content-Type' => 'application/json',
@@ -538,31 +752,40 @@ class PoregoApiService
             }
         }
 
-        // 3. Merchant API: GET /orders/{orderNumber}/label ile etiket kontrolü
-        try {
-            $labelResp = Http::withHeaders([
-                'X-Api-Key' => $apiKey, 'X-Api-Secret' => $apiSecret, 'Accept' => 'application/json',
-            ])->timeout(10)->get("{$apiUrl}/orders/{$order->order_number}/label");
+        // 3. Merchant API: GET /orders/{orderNumber}/label ile etiket kontrolü (hem API... hem TR... numaralarını dene)
+        $labelCandidates = array_values(array_unique(array_filter([
+            $poregoOrderNumber ?: null,
+            trim((string) $order->order_number),
+            $poregoOrderId ? (string) $poregoOrderId : null,
+        ])));
 
-            Log::info("Porego label: Status {$labelResp->status()}, Sipariş: #{$order->order_number}");
+        foreach ($labelCandidates as $labelCandidate) {
+            try {
+                $labelResp = Http::withHeaders([
+                    'X-Api-Key' => $apiKey, 'X-Api-Secret' => $apiSecret, 'Accept' => 'application/json',
+                ])->timeout(10)->get("{$apiUrl}/orders/{$labelCandidate}/label");
 
-            if ($labelResp->successful()) {
-                $labelData = $labelResp->json();
-                $trackingNo = $labelData['trackingNo'] ?? $labelData['trackingNumber'] ?? null;
-                if ($trackingNo) {
-                    $order->cargo_tracking_code = $trackingNo;
-                    $order->cargo_company = $labelData['carrier'] ?? $order->cargo_company;
-                    $order->saveQuietly();
-                    return ['success' => true, 'message' => "Kargo kodu alındı: {$trackingNo}"];
+                Log::info("Porego label ({$labelCandidate}): Status {$labelResp->status()}, Sipariş: #{$order->order_number}");
+
+                if ($labelResp->successful()) {
+                    $labelData = $labelResp->json();
+                    $trackingNo = $labelData['trackingNo'] ?? $labelData['trackingNumber'] ?? $labelData['carrierTrackingNumber'] ?? null;
+                    if ($trackingNo) {
+                        $this->saveTrackingFromResponse($order, [
+                            'trackingNumber' => $trackingNo,
+                            'carrierName' => $labelData['carrier'] ?? $labelData['carrierName'] ?? $order->cargo_company,
+                        ]);
+                        return ['success' => true, 'message' => "Kargo kodu alındı: {$trackingNo}"];
+                    }
                 }
+            } catch (\Throwable $e) {
+                Log::info("Porego label hatası ({$labelCandidate}): " . $e->getMessage());
             }
-        } catch (\Throwable $e) {
-            Log::info("Porego label hatası: " . $e->getMessage());
         }
 
-        // 4. Son çare: tracking senkronizasyonu
+        // 4. Son çare: tracking senkronizasyonu (preloaded veri varsa gereksiz HTTP isteği atmadan kullanır)
         try {
-            $trackingResult = $this->fetchAndSaveOrderTracking($order);
+            $trackingResult = $this->fetchAndSaveOrderTracking($order, !empty($poregoOrderData) ? $poregoOrderData : null);
             if ($trackingResult && !empty($order->cargo_tracking_code)) {
                 return ['success' => true, 'message' => "Kargo kodu alındı: {$order->cargo_tracking_code}"];
             }
@@ -987,29 +1210,41 @@ class PoregoApiService
             // Önceden toplu çekilmiş veri varsa doğrudan kullan, API'yi tekrar arama
             $poregoOrder = $preloadedPoregoOrder;
 
+            $cachedPoregoNo = $this->getCachedPoregoOrderNumber($order);
+
             // ====================================================================
             // STRATEJİ: Porego'dan siparişi bul (Toplu haritada yoksa)
             // ====================================================================
             if (!$poregoOrder) {
                 // === Strateji 1: Doğrudan Merchant API — GET /orders/{orderNumber} ===
-                try {
-                    $directResp = Http::withHeaders([
-                        'X-Api-Key' => $apiKey,
-                        'X-Api-Secret' => $apiSecret,
-                        'Accept' => 'application/json',
-                    ])->timeout(10)->get("{$apiUrl}/orders/{$order->order_number}");
+                $directCandidates = array_values(array_unique(array_filter([
+                    $cachedPoregoNo,
+                    trim((string) $order->order_number),
+                ])));
 
-                    if ($directResp->successful()) {
-                        $directData = $directResp->json();
-                        if (!empty($directData['id']) || !empty($directData['status'])) {
-                            $poregoOrder = $directData;
-                            Log::info("Porego sipariş bulundu (doğrudan endpoint): #{$order->order_number}, Status: " . ($directData['status'] ?? 'N/A'));
+                foreach ($directCandidates as $directIdentifier) {
+                    try {
+                        $directResp = Http::withHeaders([
+                            'X-Api-Key' => $apiKey,
+                            'X-Api-Secret' => $apiSecret,
+                            'Accept' => 'application/json',
+                        ])->timeout(10)->get("{$apiUrl}/orders/{$directIdentifier}");
+
+                        if ($directResp->successful()) {
+                            $rawDirect = $directResp->json();
+                            $directData = is_array($rawDirect) ? ($rawDirect['data'] ?? $rawDirect['order'] ?? $rawDirect) : null;
+                            if (is_array($directData) && (!empty($directData['id']) || !empty($directData['status']) || !empty($directData['orderNumber']))) {
+                                $poregoOrder = $directData;
+                                $this->cachePoregoOrderReference($order->order_number, $directData);
+                                Log::info("Porego sipariş bulundu (doğrudan endpoint: {$directIdentifier}): #{$order->order_number}, Status: " . ($directData['status'] ?? 'N/A'));
+                                break;
+                            }
+                        } else {
+                            Log::info("Porego doğrudan endpoint ({$directIdentifier}): Status {$directResp->status()} (Sipariş: #{$order->order_number})");
                         }
-                    } else {
-                        Log::info("Porego doğrudan endpoint: Status {$directResp->status()} (Sipariş: #{$order->order_number})");
+                    } catch (\Throwable $e) {
+                        Log::info("Porego doğrudan endpoint hatası ({$directIdentifier}): " . $e->getMessage());
                     }
-                } catch (\Throwable $e) {
-                    Log::info("Porego doğrudan endpoint hatası: " . $e->getMessage());
                 }
             }
 
@@ -1126,8 +1361,18 @@ class PoregoApiService
                     $content = $body['content'] ?? [];
 
                     foreach ($content as $item) {
-                        if (($item['platformOrderNumber'] ?? '') === $order->order_number) {
+                        $pNo = trim((string) ($item['platformOrderNumber'] ?? ''));
+                        $pId = trim((string) ($item['platformOrderId'] ?? ''));
+                        $oNo = trim((string) ($item['orderNumber'] ?? ''));
+
+                        if (
+                            $pNo === (string) $order->order_number
+                            || $pId === (string) $order->id
+                            || $oNo === (string) $order->order_number
+                            || ($cachedPoregoNo && $oNo === $cachedPoregoNo)
+                        ) {
                             $poregoOrder = $item;
+                            $this->cachePoregoOrderReference($order->order_number, $item);
                             Log::info("Porego sipariş bulundu (Merchant paginated): #{$order->order_number}, Status: " . ($item['status'] ?? 'N/A'));
                             break 2;
                         }
@@ -1704,6 +1949,10 @@ class PoregoApiService
                     $pId = trim((string)($item['platformOrderId'] ?? ''));
                     $oNo = trim((string)($item['orderNumber'] ?? ''));
 
+                    if ($pNo !== '' && $oNo !== '' && $pNo !== $oNo) {
+                        $this->cachePoregoOrderReference($pNo, $item, $oNo);
+                    }
+
                     if ($pNo !== '') $map[$pNo] = $item;
                     if ($pId !== '') $map[$pId] = $item;
                     if ($oNo !== '') $map[$oNo] = $item;
@@ -1893,61 +2142,148 @@ class PoregoApiService
     /**
      * Porego'da daha önce oluşturulmuş siparişin detaylarını ve Porego ID'sini bulur.
      */
-    public function findPoregoOrderData(Order $order, ?string $apiKey = null, ?string $apiSecret = null, ?string $apiUrl = null): ?array
+    public function findPoregoOrderData(
+        Order $order,
+        ?string $apiKey = null,
+        ?string $apiSecret = null,
+        ?string $apiUrl = null,
+        ?string $knownPoregoOrderNumber = null
+    ): ?array
     {
-        $apiKey = $apiKey ?: ($this->apiKey);
-        $apiSecret = $apiSecret ?: ($this->apiSecret);
-        $apiUrl = $apiUrl ?: ($this->apiUrl);
+        $apiKey = $apiKey ?: (\App\Models\Setting::where('key', 'porego_api_key')->value('value') ?: $this->apiKey);
+        $apiSecret = $apiSecret ?: (\App\Models\Setting::where('key', 'porego_api_secret')->value('value') ?: $this->apiSecret);
+        $apiUrl = $apiUrl ?: (\App\Models\Setting::where('key', 'porego_api_url')->value('value') ?: $this->apiUrl);
         $dashboardUrl = \App\Models\Setting::where('key', 'porego_dashboard_api_url')->value('value') ?: $this->dashboardApiUrl;
         $sessionCookie = \App\Models\Setting::where('key', 'porego_session_cookie')->value('value') ?: $this->sessionCookie;
 
-        // 1. Merchant API GET /orders/{order_number}
-        try {
-            $resp = Http::withHeaders([
-                'X-Api-Key' => $apiKey,
-                'X-Api-Secret' => $apiSecret,
-                'Accept' => 'application/json',
-            ])->timeout(8)->get("{$apiUrl}/orders/{$order->order_number}");
+        $knownPoregoOrderNumber = trim((string) ($knownPoregoOrderNumber ?: $this->getCachedPoregoOrderNumber($order) ?: ''));
 
-            if ($resp->successful() && !empty($resp->json('id'))) {
-                return $resp->json();
+        // 1. Merchant API GET /orders/{identifier} (Önce Porego API... numarası, sonra TR... sipariş numarası)
+        if ($apiKey && $apiSecret) {
+            $directCandidates = array_values(array_unique(array_filter([
+                $knownPoregoOrderNumber ?: null,
+                trim((string) $order->order_number),
+            ])));
+
+            foreach ($directCandidates as $identifier) {
+                try {
+                    $resp = Http::withHeaders([
+                        'X-Api-Key' => $apiKey,
+                        'X-Api-Secret' => $apiSecret,
+                        'Accept' => 'application/json',
+                    ])->timeout(8)->get("{$apiUrl}/orders/{$identifier}");
+
+                    if ($resp->successful()) {
+                        $raw = $resp->json();
+                        $data = is_array($raw) ? ($raw['data'] ?? $raw['order'] ?? $raw) : null;
+                        if (is_array($data) && (!empty($data['id']) || !empty($data['orderNumber']) || !empty($data['platformOrderNumber']) || !empty($data['status']))) {
+                            $this->cachePoregoOrderReference($order->order_number, $data, $knownPoregoOrderNumber ?: null);
+                            return $data;
+                        }
+                    }
+                } catch (\Throwable $e) {
+                    Log::info("findPoregoOrderData Merchant API get ({$identifier}): " . $e->getMessage());
+                }
             }
-        } catch (\Throwable $e) {
-            Log::info("findPoregoOrderData Merchant API get: " . $e->getMessage());
+
+            // 2. Merchant API GET /orders sayfalı listesinden platformOrderNumber / orderNumber ile ara (Session cookie gerektirmez)
+            for ($page = 0; $page < 3; $page++) {
+                try {
+                    $listResp = Http::withHeaders([
+                        'X-Api-Key' => $apiKey,
+                        'X-Api-Secret' => $apiSecret,
+                        'Accept' => 'application/json',
+                    ])->timeout(8)->get("{$apiUrl}/orders", ['page' => $page, 'size' => 100]);
+
+                    if (!$listResp->successful()) {
+                        break;
+                    }
+
+                    $body = $listResp->json();
+                    $list = $body['content'] ?? ($body['data'] ?? (is_array($body) ? $body : []));
+                    if (empty($list) || !is_array($list)) {
+                        break;
+                    }
+
+                    foreach ($list as $item) {
+                        if (!is_array($item)) {
+                            continue;
+                        }
+                        $pNo = trim((string) ($item['platformOrderNumber'] ?? ''));
+                        $pId = trim((string) ($item['platformOrderId'] ?? ''));
+                        $oNo = trim((string) ($item['orderNumber'] ?? ''));
+
+                        if ($pNo !== '' && $oNo !== '' && $pNo !== $oNo) {
+                            $this->cachePoregoOrderReference($pNo, $item, $oNo);
+                        }
+
+                        if (
+                            $pNo === (string) $order->order_number
+                            || $pId === (string) $order->id
+                            || $oNo === (string) $order->order_number
+                            || ($knownPoregoOrderNumber !== '' && $oNo === $knownPoregoOrderNumber)
+                        ) {
+                            $this->cachePoregoOrderReference($order->order_number, $item, $knownPoregoOrderNumber ?: null);
+                            return $item;
+                        }
+                    }
+
+                    if ($body['last'] ?? true) {
+                        break;
+                    }
+                } catch (\Throwable $e) {
+                    Log::info("findPoregoOrderData Merchant API list (page {$page}): " . $e->getMessage());
+                    break;
+                }
+            }
         }
 
-        // 2. Dashboard API GET /orders listesinden platformOrderNumber veya orderNumber ile ara
+        // 3. Dashboard API GET /orders listesinden platformOrderNumber veya orderNumber ile ara
         if (!empty($sessionCookie)) {
             $jwtToken = $sessionCookie;
             if (preg_match('/app_token=([^;]+)/', $sessionCookie, $m)) {
                 $jwtToken = trim($m[1]);
             }
 
-            try {
-                $resp = Http::withHeaders([
-                    'Accept' => 'application/json',
-                    'Authorization' => "Bearer {$jwtToken}",
-                ])->withOptions(['verify' => false])->timeout(8)->get("{$dashboardUrl}/orders?size=50");
+            $dashUrls = array_values(array_unique(array_filter([
+                "{$dashboardUrl}/orders?platformOrderNumber={$order->order_number}&size=10",
+                "{$dashboardUrl}/orders?search={$order->order_number}&size=10",
+                $knownPoregoOrderNumber !== '' ? "{$dashboardUrl}/orders?search={$knownPoregoOrderNumber}&size=10" : null,
+                "{$dashboardUrl}/orders?size=50",
+            ])));
 
-                if ($resp->successful()) {
-                    $body = $resp->json();
-                    $list = $body['content'] ?? ($body['data'] ?? (is_array($body) ? $body : []));
-                    foreach ($list as $item) {
-                        $pNo = (string)($item['platformOrderNumber'] ?? '');
-                        $pId = (string)($item['platformOrderId'] ?? '');
-                        $oNo = (string)($item['orderNumber'] ?? '');
+            foreach ($dashUrls as $dashUrl) {
+                try {
+                    $resp = Http::withHeaders([
+                        'Accept' => 'application/json',
+                        'Authorization' => "Bearer {$jwtToken}",
+                    ])->withOptions(['verify' => false])->timeout(8)->get($dashUrl);
 
-                        if (
-                            $pNo === (string)$order->order_number
-                            || $pId === (string)$order->id
-                            || $oNo === (string)$order->order_number
-                        ) {
-                            return $item;
+                    if ($resp->successful()) {
+                        $body = $resp->json();
+                        $list = $body['content'] ?? ($body['data'] ?? (is_array($body) ? $body : []));
+                        foreach ($list as $item) {
+                            if (!is_array($item)) {
+                                continue;
+                            }
+                            $pNo = trim((string) ($item['platformOrderNumber'] ?? ''));
+                            $pId = trim((string) ($item['platformOrderId'] ?? ''));
+                            $oNo = trim((string) ($item['orderNumber'] ?? ''));
+
+                            if (
+                                $pNo === (string) $order->order_number
+                                || $pId === (string) $order->id
+                                || $oNo === (string) $order->order_number
+                                || ($knownPoregoOrderNumber !== '' && $oNo === $knownPoregoOrderNumber)
+                            ) {
+                                $this->cachePoregoOrderReference($order->order_number, $item, $knownPoregoOrderNumber ?: null);
+                                return $item;
+                            }
                         }
                     }
+                } catch (\Throwable $e) {
+                    Log::info("findPoregoOrderData Dashboard API get: " . $e->getMessage());
                 }
-            } catch (\Throwable $e) {
-                Log::info("findPoregoOrderData Dashboard API get: " . $e->getMessage());
             }
         }
 

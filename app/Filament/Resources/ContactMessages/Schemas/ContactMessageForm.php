@@ -2,6 +2,9 @@
 
 namespace App\Filament\Resources\ContactMessages\Schemas;
 
+use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Toggle;
 use Filament\Schemas\Schema;
 
 class ContactMessageForm
@@ -10,23 +13,23 @@ class ContactMessageForm
     {
         return $schema
             ->components([
-                \Filament\Schemas\Components\TextInput::make('name')
+                TextInput::make('name')
                     ->label('Gönderen')
                     ->required()
                     ->maxLength(255),
-                \Filament\Schemas\Components\TextInput::make('email')
+                TextInput::make('email')
                     ->label('E-posta')
                     ->email()
                     ->required()
                     ->maxLength(255),
-                \Filament\Schemas\Components\TextInput::make('subject')
+                TextInput::make('subject')
                     ->label('Konu')
                     ->maxLength(255),
-                \Filament\Schemas\Components\Textarea::make('message')
+                Textarea::make('message')
                     ->label('Mesaj')
                     ->required()
                     ->columnSpanFull(),
-                \Filament\Schemas\Components\Toggle::make('is_read')
+                Toggle::make('is_read')
                     ->label('Okundu mu?')
                     ->required(),
             ]);

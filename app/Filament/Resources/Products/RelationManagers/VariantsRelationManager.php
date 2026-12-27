@@ -22,6 +22,11 @@ class VariantsRelationManager extends RelationManager
     protected static ?string $modelLabel = 'Varyant';
     protected static ?string $pluralModelLabel = 'Varyantlar';
 
+    public function form(Schema $schema): Schema
+    {
+        return $this->schema($schema);
+    }
+
     public function schema(Schema $schema): Schema
     {
         $requiresSize = (bool) ($this->getOwnerRecord()?->requires_size ?? true);

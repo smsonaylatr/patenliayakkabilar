@@ -779,7 +779,7 @@ class OrdersTable
                 Action::make('sendToPorego')
                     ->iconButton()
                     ->size('lg')
-                    ->visible(fn (Order $record): bool => !in_array($record->status, ['delivered', 'completed', 'cancelled']))
+                    ->visible(fn (Order $record): bool => !in_array($record->status, ['delivered', 'completed', 'cancelled', 'returned', 'return_started']))
                     ->tooltip(function (Order $record): string {
                         $code = trim((string)$record->cargo_tracking_code);
                         $hasReal = !empty($code) && !str_starts_with($code, '33') && $code !== $record->order_number && $code !== (string)$record->id;
@@ -862,6 +862,7 @@ class OrdersTable
                         $result = $poregoService->sendOrder($record, skipBarcode: false);
                         $isSuccess = is_array($result) ? ($result['success'] ?? false) : (bool)$result;
                         $message = is_array($result) ? ($result['message'] ?? '') : '';
+                        $alreadyExists = is_array($result) ? (bool)($result['already_exists'] ?? false) : false;
 
                         if ($isSuccess) {
                             $record->refresh();
@@ -873,20 +874,31 @@ class OrdersTable
                                 && $trackingCode !== (string)$record->id;
                             
                             if ($hasRealCode) {
-                                $record->update(['status' => 'shipped']);
+                                $updates = ['porego_sync_locked' => false];
+                                if (!in_array($record->status, ['shipped', 'delivered'])) {
+                                    $updates['status'] = 'shipped';
+                                }
+                                $record->update($updates);
+
+                                $statusLabel = $record->status === 'delivered' ? 'Teslim Edildi' : 'Kargoda';
                                 \Filament\Notifications\Notification::make()
-                                    ->title('Kargo kodu oluşturuldu!')
-                                    ->body("Kargo Kodu: {$trackingCode}. Sipariş durumu: Kargoda.")
+                                    ->title($alreadyExists ? 'Kargo kodu senkronize edildi!' : 'Kargo kodu oluşturuldu!')
+                                    ->body("Kargo Kodu: {$trackingCode}. Sipariş durumu: {$statusLabel}.")
                                     ->success()
                                     ->send();
                             } else {
-                                // Barkod oluştu ama gerçek kargo kodu henüz yok → Hazırlanıyor
+                                // Barkod oluştu / Porego'da kayıtlı ama gerçek kargo kodu henüz yok → Hazırlanıyor
+                                $updates = ['porego_sync_locked' => false];
                                 if (in_array($record->status, ['pending'])) {
-                                    $record->update(['status' => 'processing']);
+                                    $updates['status'] = 'processing';
                                 }
+                                $record->update($updates);
+
                                 \Filament\Notifications\Notification::make()
-                                    ->title('Barkod oluşturuldu')
-                                    ->body('Sipariş durumu: Hazırlanıyor. Gerçek kargo kodu Porego senkronizasyonu ile otomatik gelecektir.')
+                                    ->title($alreadyExists ? 'Porego Kaydı Eşleştirildi' : 'Barkod oluşturuldu')
+                                    ->body($alreadyExists
+                                        ? ($message ?: 'Sipariş Porego sisteminde mevcut. Durum "Hazırlanıyor" olarak güncellendi, gerçek kargo kodu Porego senkronizasyonu ile otomatik gelecektir.')
+                                        : 'Sipariş durumu: Hazırlanıyor. Gerçek kargo kodu Porego senkronizasyonu ile otomatik gelecektir.')
                                     ->success()
                                     ->send();
                             }
@@ -1061,22 +1073,9 @@ class OrdersTable
                             }
                         }
 
-                        // Porego'ya iptal bildirimi gönder
+                        // Porego'ya iptal bildirimi gönder (Porego iç API... numarasını otomatik çözümler)
                         try {
-                            $apiKey = \App\Models\Setting::where('key', 'porego_api_key')->value('value') ?: env('POREGO_API_KEY');
-                            $apiSecret = \App\Models\Setting::where('key', 'porego_api_secret')->value('value') ?: env('POREGO_API_SECRET');
-                            $apiUrl = \App\Models\Setting::where('key', 'porego_api_url')->value('value') ?: env('POREGO_API_URL', 'https://back.porego.com/depokargo/api/v1/merchant-api/v1');
-
-                            if ($apiKey && $apiSecret) {
-                                \Illuminate\Support\Facades\Http::withHeaders([
-                                    'X-Api-Key' => $apiKey,
-                                    'X-Api-Secret' => $apiSecret,
-                                    'Accept' => 'application/json',
-                                    'Content-Type' => 'application/json',
-                                ])->put("{$apiUrl}/orders/{$record->order_number}", [
-                                    'status' => 'CANCELLED',
-                                ]);
-                            }
+                            app(\App\Services\PoregoApiService::class)->updateOrderStatusInPorego($record, 'CANCELLED');
                         } catch (\Throwable $e) {
                             \Illuminate\Support\Facades\Log::error("Porego iptal bildirimi hatası: " . $e->getMessage());
                         }

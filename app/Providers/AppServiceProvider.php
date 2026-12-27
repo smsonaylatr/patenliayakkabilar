@@ -93,19 +93,26 @@ class AppServiceProvider extends ServiceProvider
                         continue;
                     }
 
-                    $hasUpdates = !empty($componentPayload['updates']) && is_array($componentPayload['updates']);
-                    $hasCalls = !empty($componentPayload['calls']) && is_array($componentPayload['calls']);
-
-                    if (!$hasUpdates && !$hasCalls) {
-                        continue;
-                    }
-
                     $snapshotJson = $componentPayload['snapshot'] ?? null;
                     if (!is_string($snapshotJson)) {
                         continue;
                     }
 
                     $snapshot = json_decode($snapshotJson, true);
+                    if (!is_array($snapshot)) {
+                        continue;
+                    }
+
+                    $isUnloadedLazy = array_key_exists('lazyLoaded', $snapshot['memo'] ?? [])
+                        && $snapshot['memo']['lazyLoaded'] === false;
+
+                    $hasUpdates = !empty($componentPayload['updates']) && is_array($componentPayload['updates']);
+                    $hasCalls = !empty($componentPayload['calls']) && is_array($componentPayload['calls']);
+
+                    if (!$hasUpdates && !$hasCalls && !$isUnloadedLazy) {
+                        continue;
+                    }
+
                     $componentName = $snapshot['memo']['name'] ?? null;
                     if (!is_string($componentName)) {
                         continue;
@@ -126,7 +133,28 @@ class AppServiceProvider extends ServiceProvider
                     }
 
                     if ($hasCalls) {
-                        $payload[$idx]['calls'] = $this->sanitizeLivewireCalls($componentPayload['calls'], $reflection);
+                        $payload[$idx]['calls'] = $this->sanitizeLivewireCalls($componentPayload['calls'], $reflection, $isUnloadedLazy);
+                    }
+
+                    // Henüz mount edilmemiş lazy component'e geçerli bir __lazyLoad çağrısı olmadan
+                    // istek gelirse (bot/scanner manipülasyonu), uninitialized property 500 hatasını önle
+                    if ($isUnloadedLazy) {
+                        $hasValidLazyLoad = false;
+                        foreach ($payload[$idx]['calls'] ?? [] as $call) {
+                            if (
+                                is_array($call) &&
+                                ($call['method'] ?? null) === '__lazyLoad' &&
+                                !empty($call['params'][0]) &&
+                                is_string($call['params'][0])
+                            ) {
+                                $hasValidLazyLoad = true;
+                                break;
+                            }
+                        }
+
+                        if (!$hasValidLazyLoad) {
+                            abort(419);
+                        }
                     }
                 }
 
@@ -222,10 +250,19 @@ class AppServiceProvider extends ServiceProvider
      * Livewire component method çağrılarını doğrular ve bot/scanner
      * manipülasyonlarını (_startUpload, lifecycle hook'ları, var olmayan/gizli metodlar) düşürür.
      */
-    protected function sanitizeLivewireCalls(array $calls, \ReflectionClass $reflection): array
+    protected function sanitizeLivewireCalls(array $calls, \ReflectionClass $reflection, bool $isUnloadedLazy = false): array
     {
         $cleanCalls = [];
-        $lifecycleExact = ['boot', 'booted', 'mount', 'hydrate', 'dehydrate', 'updating', 'updated', 'rendering', 'rendered', 'exception', 'render'];
+        $lifecycleExact = ['boot', 'booted', 'mount', 'hydrate', 'dehydrate', 'updating', 'updated', 'rendering', 'rendered', 'exception', 'render', 'scriptSrc'];
+
+        $traitLifecycleHooks = [];
+        foreach (class_uses_recursive($reflection->getName()) as $trait) {
+            $traitBase = class_basename($trait);
+            $traitLifecycleHooks["mount{$traitBase}"] = true;
+            $traitLifecycleHooks["boot{$traitBase}"] = true;
+            $traitLifecycleHooks["booted{$traitBase}"] = true;
+            $traitLifecycleHooks["initialize{$traitBase}"] = true;
+        }
 
         foreach ($calls as $call) {
             if (!is_array($call) || empty($call['method']) || !is_string($call['method'])) {
@@ -238,16 +275,35 @@ class AppServiceProvider extends ServiceProvider
 
             $method = $call['method'];
 
-            // Livewire dahili sihirli çağrıları ($refresh, $set, $toggle, $dispatch, __dispatch vb.)
-            if (str_starts_with($method, '$') || $method === '__dispatch') {
+            // Livewire dahili sihirli çağrıları ($refresh, $set, $toggle, $dispatch, __dispatch, __lazyLoad, __lazyLoadIsland vb.)
+            if (
+                str_starts_with($method, '$') ||
+                in_array($method, ['__dispatch', '__lazyLoad', '__lazyLoadIsland'], true)
+            ) {
+                if ($method === '__lazyLoad') {
+                    if (!$isUnloadedLazy || empty($call['params'][0]) || !is_string($call['params'][0])) {
+                        continue;
+                    }
+                } elseif ($method === '__dispatch') {
+                    if (!isset($call['params'][0]) || !is_string($call['params'][0]) || (isset($call['params'][1]) && !is_array($call['params'][1]))) {
+                        continue;
+                    }
+                } elseif ($method === '__lazyLoadIsland') {
+                    if (!isset($call['metadata']['island']) || !is_array($call['metadata']['island'])) {
+                        continue;
+                    }
+                }
+
                 $cleanCalls[] = $call;
                 continue;
             }
 
-            // Lifecycle hook ve render çağrılarını engelle
+            // Lifecycle hook ve render çağrılarını (trait hook'ları dahil: mountInteractsWithTable vb.) engelle;
+            // Filament'in mountAction / mountTableAction / mountTableBulkAction çağrılarına ise izin ver.
             if (
                 in_array($method, $lifecycleExact, true) ||
-                preg_match('/^(hydrate|dehydrate|updating|updated|rendering|rendered)[A-Z_]/', $method) === 1
+                isset($traitLifecycleHooks[$method]) ||
+                preg_match('/^(hydrate|dehydrate|updating|updated)[A-Z_]/', $method) === 1
             ) {
                 continue;
             }
@@ -264,6 +320,11 @@ class AppServiceProvider extends ServiceProvider
 
             $refMethod = $reflection->getMethod($method);
             if (!$refMethod->isPublic() || $refMethod->isStatic()) {
+                continue;
+            }
+
+            // Livewire base Component sınıfına ait dahili public metodların doğrudan çağrılmasını engelle
+            if (in_array($refMethod->getDeclaringClass()->getName(), [\Livewire\Component::class, 'Livewire\\Volt\\Component'], true)) {
                 continue;
             }
 

@@ -21,8 +21,8 @@ class TrackCustomerActivity
         if (
             !$request->isMethod('GET') ||
             $request->ajax() ||
-            $request->is('admin/*') || // Admin paneli hariç
-            $request->is('livewire/*') || // Livewire iç istekleri hariç
+            $request->is('admin', 'admin/*') || // Admin paneli hariç
+            $request->is('livewire*', 'livewire/*') || // Livewire iç istekleri hariç
             $response->getStatusCode() !== 200
         ) {
             return $response;

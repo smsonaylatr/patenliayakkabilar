@@ -3,9 +3,9 @@
 namespace App\Filament\Resources\GiveawayEntries\Schemas;
 
 use Filament\Schemas\Schema;
-use Filament\Schemas\Components\TextInput;
-use Filament\Schemas\Components\Textarea;
-use Filament\Schemas\Components\Toggle;
+use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Textarea;
+use Filament\Forms\Components\Toggle;
 
 class GiveawayEntryForm
 {

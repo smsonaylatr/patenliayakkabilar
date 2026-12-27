@@ -25,7 +25,7 @@ class MerchantTitleTest extends TestCase
         ]);
 
         $title = $this->service->buildSeoTitle($product);
-        $this->assertEquals('Kick Speed Pink Glow Işıklı Patenli Spor Ayakkabı', $title);
+        $this->assertEquals('Kick Speed Pink Glow Işıklı Patenli Ayakkabı', $title);
     }
 
     public function test_cleans_already_doubled_name_in_database(): void
@@ -37,7 +37,7 @@ class MerchantTitleTest extends TestCase
         ]);
 
         $title = $this->service->buildSeoTitle($product);
-        $this->assertEquals('Kick Speed Pink Glow Işıklı Patenli Spor Ayakkabı', $title);
+        $this->assertEquals('Kick Speed Pink Glow Işıklı Patenli Ayakkabı', $title);
     }
 
     public function test_cleans_twingers_duplicate(): void
@@ -49,7 +49,7 @@ class MerchantTitleTest extends TestCase
         ]);
 
         $title = $this->service->buildSeoTitle($product);
-        $this->assertEquals('Twingers Pink Star Işıklı Patenli Spor Ayakkabı Kız Çocuk', $title);
+        $this->assertEquals('Twingers Pink Star Işıklı Patenli Ayakkabı Kız Çocuk', $title);
     }
 
     public function test_prepends_brand_when_not_in_name(): void
@@ -61,7 +61,7 @@ class MerchantTitleTest extends TestCase
         ]);
 
         $title = $this->service->buildSeoTitle($product);
-        $this->assertEquals('Kick Speed Pink Glow Işıklı Patenli Spor Ayakkabı', $title);
+        $this->assertEquals('Kick Speed Pink Glow Işıklı Patenli Ayakkabı', $title);
     }
 
     public function test_appends_gender_when_missing(): void
@@ -73,6 +73,6 @@ class MerchantTitleTest extends TestCase
         ]);
 
         $title = $this->service->buildSeoTitle($product);
-        $this->assertEquals('Kick Speed Sky Roll Işıklı Patenli Spor Ayakkabı Erkek Çocuk', $title);
+        $this->assertEquals('Kick Speed Sky Roll Işıklı Patenli Ayakkabı Erkek Çocuk', $title);
     }
 }

@@ -39,6 +39,7 @@ return Application::configure(basePath: dirname(__DIR__))
             \Livewire\Exceptions\PublicPropertyNotFoundException::class,
             \Livewire\Exceptions\PropertyNotFoundException::class,
             \Livewire\Exceptions\MethodNotFoundException::class,
+            \Livewire\Exceptions\EventHandlerDoesNotExist::class,
             \Livewire\Exceptions\LivewireReleaseTokenMismatchException::class,
             \Livewire\Exceptions\PayloadTooLargeException::class,
             \Livewire\Exceptions\TooManyComponentsException::class,

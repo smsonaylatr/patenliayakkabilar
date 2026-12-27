@@ -6,6 +6,7 @@ use App\Models\Coupon;
 use App\Models\CustomerEvent;
 use App\Models\Order;
 use App\Models\OrderItem;
+use App\Models\Product;
 use App\Models\Setting;
 use App\Services\CartService;
 use App\Services\TrafficSourceDetector;

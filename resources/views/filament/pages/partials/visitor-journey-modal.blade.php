@@ -182,7 +182,12 @@
                                 $itemImage = $matched?->product?->images?->first()?->image_url ?? $matched?->product?->images?->first()?->raw_image_url;
                             }
                             if (!$itemImage && !empty($item['product_name'])) {
-                                $prod = \App\Models\Product::where('name', $item['product_name'])->with('images')->first();
+                                $rawProdName = $item['product_name'];
+                                $strippedProdName = \App\Models\Product::stripSporFromTitle($rawProdName);
+                                $prod = \App\Models\Product::where('name', $rawProdName)
+                                    ->when($strippedProdName !== '' && $strippedProdName !== $rawProdName, fn ($q) => $q->orWhere('name', $strippedProdName))
+                                    ->with('images')
+                                    ->first();
                                 $itemImage = $prod?->images?->first()?->image_url ?? $prod?->images?->first()?->raw_image_url;
                             }
                             $productUrl = $item['product_url'] ?? null;
@@ -271,8 +276,10 @@
                                 $parts = explode('/', trim(explode('?', $stepPath)[0], '/'));
                                 $slug = $parts[1] ?? null;
                                 if ($slug) {
+                                    $strippedStepSlug = \App\Models\Product::stripSporFromSlug($slug);
                                     $foundProduct = \App\Models\Product::where('slug', $slug)
                                         ->orWhere('slug', urldecode($slug))
+                                        ->when($strippedStepSlug !== '' && $strippedStepSlug !== $slug, fn ($q) => $q->orWhere('slug', $strippedStepSlug))
                                         ->with('images')
                                         ->first();
                                     if ($foundProduct) {
@@ -281,8 +288,10 @@
                                     }
                                 }
                                 if (!$stepImage && !empty($displayTitle)) {
+                                    $strippedStepTitle = \App\Models\Product::stripSporFromTitle($displayTitle);
                                     $foundProduct = \App\Models\Product::where('name', $displayTitle)
-                                        ->orWhere('name', 'like', '%' . $displayTitle . '%')
+                                        ->when($strippedStepTitle !== '' && $strippedStepTitle !== $displayTitle, fn ($q) => $q->orWhere('name', $strippedStepTitle))
+                                        ->orWhere('name', 'like', '%' . ($strippedStepTitle ?: $displayTitle) . '%')
                                         ->with('images')
                                         ->first();
                                     if ($foundProduct) {

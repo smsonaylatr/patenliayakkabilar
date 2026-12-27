@@ -608,14 +608,23 @@ class ActiveVisitor extends Model
             if ($slug) {
                 $slugClean = explode('?', $slug)[0];
                 if (!array_key_exists($slugClean, static::$productCache)) {
+                    $strippedSlug = \App\Models\Product::stripSporFromSlug($slugClean);
                     $found = \App\Models\Product::where('slug', $slugClean)
                         ->orWhere('slug', urldecode($slugClean))
+                        ->when($strippedSlug !== '' && $strippedSlug !== $slugClean, fn ($q) => $q->orWhere('slug', $strippedSlug))
                         ->with('images')
                         ->first();
 
+                    if (!$found) {
+                        $found = \App\Models\Product::resolveByOldSlug($slugClean);
+                        $found?->loadMissing('images');
+                    }
+
                     if (!$found && !empty($cleanTitle) && strcasecmp($cleanTitle, 'Patenli Ayakkabılar') !== 0) {
+                        $strippedTitle = \App\Models\Product::stripSporFromTitle($cleanTitle);
                         $found = \App\Models\Product::where('name', $cleanTitle)
-                            ->orWhere('name', 'like', '%' . $cleanTitle . '%')
+                            ->when($strippedTitle !== '' && $strippedTitle !== $cleanTitle, fn ($q) => $q->orWhere('name', $strippedTitle))
+                            ->orWhere('name', 'like', '%' . ($strippedTitle ?: $cleanTitle) . '%')
                             ->with('images')
                             ->first();
                     }
@@ -626,8 +635,10 @@ class ActiveVisitor extends Model
             }
 
             if (!$product && !empty($cleanTitle) && strcasecmp($cleanTitle, 'Patenli Ayakkabılar') !== 0) {
+                $strippedTitle = \App\Models\Product::stripSporFromTitle($cleanTitle);
                 $product = \App\Models\Product::where('name', $cleanTitle)
-                    ->orWhere('name', 'like', '%' . $cleanTitle . '%')
+                    ->when($strippedTitle !== '' && $strippedTitle !== $cleanTitle, fn ($q) => $q->orWhere('name', $strippedTitle))
+                    ->orWhere('name', 'like', '%' . ($strippedTitle ?: $cleanTitle) . '%')
                     ->with('images')
                     ->first();
             }

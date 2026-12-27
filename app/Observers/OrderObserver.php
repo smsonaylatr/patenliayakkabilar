@@ -505,25 +505,10 @@ class OrderObserver
                     ->color('warning')
                     ->sendToDatabase(\App\Models\User::where('role', 'admin')->get());
 
-                // Porego'ya iade bildirimi gönder
+                // Porego'ya iade bildirimi gönder (Porego iç API... numarasını otomatik çözümler)
                 app()->terminating(function () use ($order) {
                     try {
-                        $apiKey = \App\Models\Setting::where('key', 'porego_api_key')->value('value') ?: env('POREGO_API_KEY');
-                        $apiSecret = \App\Models\Setting::where('key', 'porego_api_secret')->value('value') ?: env('POREGO_API_SECRET');
-                        $apiUrl = \App\Models\Setting::where('key', 'porego_api_url')->value('value') ?: env('POREGO_API_URL', 'https://back.porego.com/depokargo/api/v1/merchant-api/v1');
-
-                        if ($apiKey && $apiSecret) {
-                            \Illuminate\Support\Facades\Http::withHeaders([
-                                'X-Api-Key' => $apiKey,
-                                'X-Api-Secret' => $apiSecret,
-                                'Accept' => 'application/json',
-                                'Content-Type' => 'application/json',
-                            ])->put("{$apiUrl}/orders/{$order->order_number}", [
-                                'status' => 'RETURNED',
-                            ]);
-
-                            \Illuminate\Support\Facades\Log::info("Porego'ya iade bildirimi gönderildi: #{$order->order_number}");
-                        }
+                        app(\App\Services\PoregoApiService::class)->updateOrderStatusInPorego($order, 'RETURNED');
                     } catch (\Throwable $e) {
                         \Illuminate\Support\Facades\Log::error("Porego iade bildirimi hatası: " . $e->getMessage());
                     }
@@ -597,26 +582,10 @@ class OrderObserver
                     $order->saveQuietly();
                 }
 
-                // Porego'ya iptal bildirimi gönder
+                // Porego'ya iptal bildirimi gönder (Porego iç API... numarasını otomatik çözümler)
                 app()->terminating(function () use ($order) {
                     try {
-                        $apiKey = \App\Models\Setting::where('key', 'porego_api_key')->value('value') ?: env('POREGO_API_KEY');
-                        $apiSecret = \App\Models\Setting::where('key', 'porego_api_secret')->value('value') ?: env('POREGO_API_SECRET');
-                        $apiUrl = \App\Models\Setting::where('key', 'porego_api_url')->value('value') ?: env('POREGO_API_URL', 'https://back.porego.com/depokargo/api/v1/merchant-api/v1');
-
-                        if ($apiKey && $apiSecret) {
-                            // Porego'daki siparişi iptal et
-                            \Illuminate\Support\Facades\Http::withHeaders([
-                                'X-Api-Key' => $apiKey,
-                                'X-Api-Secret' => $apiSecret,
-                                'Accept' => 'application/json',
-                                'Content-Type' => 'application/json',
-                            ])->put("{$apiUrl}/orders/{$order->order_number}", [
-                                'status' => 'CANCELLED',
-                            ]);
-
-                            \Illuminate\Support\Facades\Log::info("Porego'ya iptal bildirimi gönderildi: #{$order->order_number}");
-                        }
+                        app(\App\Services\PoregoApiService::class)->updateOrderStatusInPorego($order, 'CANCELLED');
                     } catch (\Throwable $e) {
                         \Illuminate\Support\Facades\Log::error("Porego iptal bildirimi hatası: " . $e->getMessage());
                     }

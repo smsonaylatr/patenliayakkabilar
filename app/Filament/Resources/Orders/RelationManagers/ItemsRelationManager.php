@@ -26,6 +26,11 @@ class ItemsRelationManager extends RelationManager
     protected static ?string $modelLabel = 'Kalem';
     protected static ?string $pluralModelLabel = 'Kalemler';
 
+    public function form(Schema $schema): Schema
+    {
+        return $this->schema($schema);
+    }
+
     public function schema(Schema $schema): Schema
     {
         return $schema->components($this->getFormComponents());

@@ -130,34 +130,36 @@ class OrderTabsTest extends TestCase
         $this->assertNotContains('ORD-ABANDONED-CANCELLED', $validResults);
         $this->assertCount(2, $validResults);
 
-        // 2. Abandoned tab (Yarım Kalan): Sadece 6 olmalı (1 adet)
+        // 2. Abandoned tab (Yarım Kalan / Başarısız + İptal): 3, 6, 7 olmalı (3 adet)
         $abandonedQuery = Order::query();
         $tabs['abandoned']->modifyQuery($abandonedQuery);
         $abandonedResults = $abandonedQuery->pluck('order_number')->toArray();
 
         $this->assertContains('ORD-ABANDONED', $abandonedResults);
-        $this->assertNotContains('ORD-ABANDONED-CANCELLED', $abandonedResults, 'İptal edilmiş sipariş yarım kalan sekmesinde OLMAMALIDIR');
-        $this->assertNotContains('ORD-CANCELLED-COD', $abandonedResults);
-        $this->assertCount(1, $abandonedResults);
+        $this->assertContains('ORD-ABANDONED-CANCELLED', $abandonedResults);
+        $this->assertContains('ORD-CANCELLED-COD', $abandonedResults);
+        $this->assertNotContains('ORD-RETURNED', $abandonedResults);
+        $this->assertNotContains('ORD-RETURN-STARTED', $abandonedResults);
+        $this->assertCount(3, $abandonedResults);
 
-        // 3. Cancelled/Returned tab (İptal / İade): 3, 4, 5, 7 olmalı (4 adet)
-        $cancelledQuery = Order::query();
-        $tabs['cancelled_returned']->modifyQuery($cancelledQuery);
-        $cancelledResults = $cancelledQuery->pluck('order_number')->toArray();
+        // 3. Returned tab (İade): 4, 5 olmalı (2 adet)
+        $returnedQuery = Order::query();
+        $tabs['returned']->modifyQuery($returnedQuery);
+        $returnedResults = $returnedQuery->pluck('order_number')->toArray();
 
-        $this->assertContains('ORD-CANCELLED-COD', $cancelledResults);
-        $this->assertContains('ORD-RETURNED', $cancelledResults);
-        $this->assertContains('ORD-RETURN-STARTED', $cancelledResults);
-        $this->assertContains('ORD-ABANDONED-CANCELLED', $cancelledResults);
-        $this->assertNotContains('ORD-VALID-PAID', $cancelledResults);
-        $this->assertNotContains('ORD-VALID-COD', $cancelledResults);
-        $this->assertNotContains('ORD-ABANDONED', $cancelledResults);
-        $this->assertCount(4, $cancelledResults);
+        $this->assertContains('ORD-RETURNED', $returnedResults);
+        $this->assertContains('ORD-RETURN-STARTED', $returnedResults);
+        $this->assertNotContains('ORD-CANCELLED-COD', $returnedResults);
+        $this->assertNotContains('ORD-ABANDONED-CANCELLED', $returnedResults);
+        $this->assertNotContains('ORD-VALID-PAID', $returnedResults);
+        $this->assertNotContains('ORD-VALID-COD', $returnedResults);
+        $this->assertNotContains('ORD-ABANDONED', $returnedResults);
+        $this->assertCount(2, $returnedResults);
 
         // Badge count'ları kontrol et
         $this->assertEquals(2, $tabs['valid']->getBadge());
-        $this->assertEquals(1, $tabs['abandoned']->getBadge());
-        $this->assertEquals(4, $tabs['cancelled_returned']->getBadge());
+        $this->assertEquals(3, $tabs['abandoned']->getBadge());
+        $this->assertEquals(2, $tabs['returned']->getBadge());
         $this->assertEquals(7, $tabs['all']->getBadge());
     }
 }

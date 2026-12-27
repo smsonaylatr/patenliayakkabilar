@@ -37,6 +37,7 @@ class ExceptionTelegramReporter
             \Livewire\Exceptions\PublicPropertyNotFoundException::class,
             \Livewire\Exceptions\PropertyNotFoundException::class,
             \Livewire\Exceptions\MethodNotFoundException::class,
+            \Livewire\Exceptions\EventHandlerDoesNotExist::class,
             \Livewire\Exceptions\MissingRulesException::class,
             \Livewire\Exceptions\PayloadTooLargeException::class,
             \Livewire\Exceptions\TooManyComponentsException::class,

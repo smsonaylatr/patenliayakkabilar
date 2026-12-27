@@ -142,4 +142,128 @@ class SitePopupTest extends TestCase
         $reporter->report(new \Livewire\Features\SupportLifecycleHooks\DirectlyCallingLifecycleHooksNotAllowedException('mount', 'header'));
         $reporter->report(new \Symfony\Component\HttpKernel\Exception\HttpException(403, 'Forbidden'));
     }
+
+    public function test_filament_relation_manager_lazy_load_initializes_table_without_error(): void
+    {
+        $admin = \App\Models\User::factory()->create([
+            'role' => 'admin',
+        ]);
+
+        $order = \App\Models\Order::withoutEvents(fn () => \App\Models\Order::create([
+            'order_number' => 'TR999888',
+            'customer_name' => 'Test Müşteri',
+            'customer_phone' => '05551112233',
+            'customer_email' => 'test@example.com',
+            'status' => 'pending',
+            'payment_status' => 'pending',
+            'payment_method' => 'cash_on_delivery',
+            'subtotal' => 2200,
+            'shipping_price' => 0,
+            'discount_total' => 0,
+            'grand_total' => 2200,
+        ]));
+
+        $editResponse = $this->actingAs($admin, 'admin')
+            ->get("/admin/orders/{$order->id}/edit");
+
+        $editResponse->assertStatus(200);
+
+        $html = $editResponse->getContent();
+
+        // EditOrder sayfasındaki tüm lazy placeholder'lardan ItemsRelationManager olanını yakala
+        preg_match_all('/<[^>]+__lazyLoad[^>]+>/s', $html, $tagMatches);
+        $this->assertNotEmpty($tagMatches[0], 'Sayfada hiçbir lazy placeholder bulunamadı.');
+
+        $relationManagerTag = null;
+        foreach ($tagMatches[0] as $candidateTag) {
+            $decodedCandidate = html_entity_decode($candidateTag, ENT_QUOTES);
+            if (str_contains($decodedCandidate, 'ItemsRelationManager') || str_contains($decodedCandidate, 'items-relation-manager')) {
+                $relationManagerTag = $candidateTag;
+                break;
+            }
+        }
+        $this->assertNotNull($relationManagerTag, 'ItemsRelationManager lazy placeholder bulunamadı.');
+
+        preg_match('/wire:snapshot="([^"]+)"/', $relationManagerTag, $snapMatch);
+        $this->assertNotEmpty($snapMatch, 'wire:snapshot özniteliği bulunamadı.');
+        $snapshotJson = html_entity_decode($snapMatch[1], ENT_QUOTES);
+
+        $decodedTag = html_entity_decode($relationManagerTag, ENT_QUOTES);
+        preg_match('/\$wire\.__lazyLoad\(\'([^\']+)\'\)/', $decodedTag, $lazyMatch);
+        $this->assertNotEmpty($lazyMatch, '__lazyLoad parametresi çözümlenemedi.');
+        $encodedMountParams = $lazyMatch[1];
+
+        $updateUri = app(\Livewire\Mechanisms\HandleRequests\HandleRequests::class)->getUpdateUri();
+
+        // 1) Geçerli __lazyLoad isteği 200 dönmeli ve RelationManager::$table hatasız yüklenmeli
+        $lazyResponse = $this->actingAs($admin, 'admin')
+            ->withHeaders(['X-Livewire' => 'true'])
+            ->postJson($updateUri, [
+                'components' => [
+                    [
+                        'snapshot' => $snapshotJson,
+                        'updates' => [],
+                        'calls' => [
+                            [
+                                'method' => '__lazyLoad',
+                                'params' => [$encodedMountParams],
+                            ],
+                        ],
+                    ],
+                ],
+            ]);
+
+        $lazyResponse->assertStatus(200);
+        $this->assertStringContainsString('Sipariş Kalemleri', $lazyResponse->json('components.0.effects.html') ?? '');
+
+        // 1b) Lazy-load sonrası dönen güncel snapshot üzerinde Filament mountAction / mountTableAction çalışmalı,
+        // trait lifecycle hook (mountInteractsWithTable) ise güvenle düşürülmeli
+        $loadedSnapshotJson = $lazyResponse->json('components.0.snapshot');
+        $this->assertNotEmpty($loadedSnapshotJson);
+
+        $actionMountResponse = $this->actingAs($admin, 'admin')
+            ->withHeaders(['X-Livewire' => 'true'])
+            ->postJson($updateUri, [
+                'components' => [
+                    [
+                        'snapshot' => $loadedSnapshotJson,
+                        'updates' => [],
+                        'calls' => [
+                            [
+                                'method' => 'mountTableAction',
+                                'params' => ['create', null, []],
+                            ],
+                            [
+                                'method' => 'mountInteractsWithTable',
+                                'params' => [],
+                            ],
+                        ],
+                    ],
+                ],
+            ]);
+
+        $actionMountResponse->assertStatus(200);
+        $mountedSnapshot = json_decode($actionMountResponse->json('components.0.snapshot'), true);
+        $this->assertNotEmpty($mountedSnapshot['data']['mountedActions'] ?? []);
+
+        // 2) Henüz mount edilmemiş lazy snapshot'a __lazyLoad olmadan bot/scanner çağrısı gelirse 500 yerine 419 dönmeli
+        $tamperedResponse = $this->actingAs($admin, 'admin')
+            ->withHeaders(['X-Livewire' => 'true'])
+            ->postJson($updateUri, [
+                'components' => [
+                    [
+                        'snapshot' => $snapshotJson,
+                        'updates' => [],
+                        'calls' => [
+                            [
+                                'method' => 'nonExistentScannerMethod',
+                                'params' => [],
+                            ],
+                        ],
+                    ],
+                ],
+            ]);
+
+        $tamperedResponse->assertStatus(419);
+    }
 }

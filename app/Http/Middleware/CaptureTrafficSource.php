@@ -20,8 +20,8 @@ class CaptureTrafficSource
     {
         // Admin, api, webhook veya livewire alt isteklerinde kaynak yakalamayı atla
         if (
-            $request->is('admin/*') ||
-            $request->is('livewire/*') ||
+            $request->is('admin', 'admin/*') ||
+            $request->is('livewire*', 'livewire/*') ||
             $request->is('payment/*') ||
             $request->is('api/*') ||
             !$request->isMethod('GET')
