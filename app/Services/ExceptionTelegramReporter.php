@@ -76,6 +76,23 @@ class ExceptionTelegramReporter
             return;
         }
 
+        // Ignore blocked exploit-gadget class attempts caught by Livewire SecurityPolicy
+        if (
+            (
+                str_contains($e->getFile(), 'SecurityPolicy.php') &&
+                (
+                    str_contains($e->getFile(), 'vendor/livewire/livewire') ||
+                    str_contains($e->getFile(), 'vendor\\livewire\\livewire')
+                )
+            ) ||
+            (
+                str_starts_with($e->getMessage(), 'Livewire: Class [') &&
+                str_ends_with($e->getMessage(), '] is not allowed to be instantiated.')
+            )
+        ) {
+            return;
+        }
+
         // Check if error was reported in the last 15 minutes (Atomic lock with Cache::add)
         $errorHash = md5($e->getMessage() . $e->getFile() . $e->getLine());
         $cacheKey = 'telegram_error_report_' . $errorHash;

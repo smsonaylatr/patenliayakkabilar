@@ -48,6 +48,11 @@ return Application::configure(basePath: dirname(__DIR__))
             \Livewire\Mechanisms\HandleComponents\CorruptComponentPayloadException::class,
         ]);
 
+        $exceptions->dontReportWhen(function (Throwable $e) {
+            return str_starts_with($e->getMessage(), 'Livewire: Class [')
+                && str_ends_with($e->getMessage(), '] is not allowed to be instantiated.');
+        });
+
         $exceptions->report(function (Throwable $e) {
             try {
                 $request = request();

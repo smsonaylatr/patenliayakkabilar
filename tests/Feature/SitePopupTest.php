@@ -266,4 +266,60 @@ class SitePopupTest extends TestCase
 
         $tamperedResponse->assertStatus(419);
     }
+
+    public function test_livewire_denied_exploit_gadget_class_payload_is_blocked_with_403(): void
+    {
+        $updateUri = app(\Livewire\Mechanisms\HandleRequests\HandleRequests::class)->getUpdateUri();
+
+        $snapshot = json_encode([
+            'data' => [],
+            'memo' => [
+                'id' => 'test-id',
+                'name' => 'frontend.header',
+                'path' => '/',
+                'method' => 'GET',
+                'children' => [],
+                'scripts' => [],
+                'assets' => [],
+                'errors' => [],
+                'locale' => 'tr',
+            ],
+            'checksum' => 'invalid-checksum',
+        ]);
+
+        // updates içinde gizlenmiş exploit gadget sınıfı (ShardedPrefixPublicUrlGenerator)
+        $response = $this->withHeaders(['X-Livewire' => 'true'])
+            ->postJson($updateUri, [
+                'components' => [
+                    [
+                        'snapshot' => $snapshot,
+                        'updates' => [
+                            'search' => [
+                                ['prefix' => 'x'],
+                                [
+                                    's' => 'mdl',
+                                    'class' => 'League\\Flysystem\\UrlGeneration\\ShardedPrefixPublicUrlGenerator',
+                                ],
+                            ],
+                        ],
+                        'calls' => [],
+                    ],
+                ],
+            ]);
+
+        $response->assertStatus(403);
+    }
+
+    public function test_exception_telegram_reporter_ignores_livewire_security_policy_exception(): void
+    {
+        $mockTelegram = $this->createMock(TelegramAlertService::class);
+        $mockTelegram->expects($this->never())->method('sendAlert');
+
+        $reporter = new ExceptionTelegramReporter($mockTelegram);
+        $exception = new \Exception(
+            'Livewire: Class [League\\Flysystem\\UrlGeneration\\ShardedPrefixPublicUrlGenerator] is not allowed to be instantiated.'
+        );
+
+        $reporter->report($exception);
+    }
 }

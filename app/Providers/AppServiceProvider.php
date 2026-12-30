@@ -116,6 +116,16 @@ class AppServiceProvider extends ServiceProvider
                         continue;
                     }
 
+                    // Bilinen tehlikeli/exploit gadget sınıflarını (SecurityPolicy denylist)
+                    // hydration öncesinde tespit edip 403 ile reddet (500 Exception oluşmasını önler)
+                    if (
+                        $this->containsDeniedLivewireClass($componentPayload['updates'] ?? null) ||
+                        $this->containsDeniedLivewireClass($componentPayload['calls'] ?? null) ||
+                        $this->containsDeniedLivewireClass($snapshot['data'] ?? null)
+                    ) {
+                        abort(403);
+                    }
+
                     $isUnloadedLazy = array_key_exists('lazyLoaded', $snapshot['memo'] ?? [])
                         && $snapshot['memo']['lazyLoaded'] === false;
 
@@ -174,6 +184,42 @@ class AppServiceProvider extends ServiceProvider
                 return $payload;
             };
         });
+    }
+
+    /**
+     * Livewire payload içinde (updates, calls, snapshot data) SecurityPolicy
+     * denylist'teki tehlikeli bir sınıfın sentetik tuple olarak gönderilip
+     * gönderilmediğini özyinelemeli olarak kontrol eder.
+     */
+    protected function containsDeniedLivewireClass(mixed $node, int $depth = 0): bool
+    {
+        if (!is_array($node) || $depth > 25) {
+            return false;
+        }
+
+        if (
+            count($node) === 2 &&
+            array_key_exists(0, $node) &&
+            array_key_exists(1, $node) &&
+            is_array($node[1]) &&
+            isset($node[1]['s'], $node[1]['class']) &&
+            is_string($node[1]['class'])
+        ) {
+            $class = $node[1]['class'];
+            foreach (\Livewire\Mechanisms\HandleComponents\SecurityPolicy::getDeniedClasses() as $denied) {
+                if (is_a($class, $denied, true)) {
+                    return true;
+                }
+            }
+        }
+
+        foreach ($node as $value) {
+            if (is_array($value) && $this->containsDeniedLivewireClass($value, $depth + 1)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
